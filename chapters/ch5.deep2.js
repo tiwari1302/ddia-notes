@@ -9,52 +9,64 @@ DDIA.registerDeepDive("ch5", {
       concepts: ["multi-leader-replication", "multi-leader-topologies"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>If every change goes to one site, faraway users wait longer, and a crash there blocks saves until another site takes over. Let each region save changes locally, then sort out clashes when the regions hear from each other.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Every design so far funnels all writes through one leader. Picture that leader in Virginia, serving users worldwide. A Sydney user's Save crosses the Pacific and back before it is acknowledged: roughly 200 ms of round trip before the database does any work. If the Virginia datacenter goes dark, nobody anywhere can write until a follower in another region is promoted, with every failover risk from the earlier sections. If the undersea link merely turns flaky, Sydney's writes stall although Sydney's own datacenter is healthy.</p>
-<p>Some cases are worse. A calendar app on a laptop in airplane mode cannot reach any leader, yet its user expects to add a meeting and see it everywhere after landing. A shared document locked while one person types makes everyone else wait. All of these want the same thing: <strong>accept writes in more than one place</strong>.</p>`,
+          html: `<p>Every design so far sends all writes through one leader. Picture that leader in Virginia, serving users worldwide. A Sydney user clicks Save, and the request crosses the Pacific and back before it is acknowledged. That is roughly 200 ms of round trip before the database does any work.</p>
+<p>If the Virginia datacenter goes dark, nobody anywhere can write until a follower in another region is promoted. That brings every failover risk from the earlier sections. If the undersea link merely turns flaky, Sydney's writes stall even though Sydney's own datacenter is healthy.</p>
+<p>Some cases are worse. A calendar app on a laptop in airplane mode cannot reach any leader, yet its user expects to add a meeting and see it everywhere after landing. A shared document that is locked while one person types makes everyone else wait. All of these want the same thing: <strong>accept writes in more than one place</strong>.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Let several nodes accept writes. Each leader applies its own clients' writes immediately and also acts as a follower of the other leaders, exchanging changes with them <strong>asynchronously</strong>. You buy local write latency and independence from distant outages and slow links; you pay with <strong>write conflicts</strong>, which the next section is entirely about.</p>`,
+          html: `<p>Let several nodes accept writes. Each leader applies its own clients' writes immediately. It follows the other leaders too. They exchange changes <strong>asynchronously</strong>, so local writes don't wait for distant sites or slow links. The cost is <strong>write conflicts</strong>, which the next section covers.</p>`,
         },
         {
           type: "text",
-          html: `<p><strong>Multi-leader replication</strong> (also called master–master or active/active) extends the leader-based model: more than one node accepts writes, and every write a leader accepts is forwarded to all the others. Each node is a leader for its own clients and, at the same time, a follower of every other leader.</p>
-<p>Inside a single datacenter it rarely pays off: its benefits are about distance and disconnection, and within one building writes are already fast and the network rarely splits. Three settings earn the complexity.</p>
+          html: `<p><strong>Multi-leader replication</strong> (also called master–master or active/active) extends the leader-based model. More than one node accepts writes, and every write a leader accepts is forwarded to all the others. Each node is a leader for its own clients and, at the same time, a follower of every other leader.</p>
+<p>Inside a single datacenter it rarely pays off. The benefits are about distance and disconnection, and within one building writes are already fast and the network rarely splits. Three settings earn the complexity.</p>
 <h3>One leader per datacenter</h3>
-<p>The classic deployment puts one leader in each datacenter. Inside it nothing changes: the local leader replicates to local followers as in the section on leaders and followers. Between datacenters, each leader ships its changes to the others asynchronously, so a write is confirmed as soon as the local leader has it. Compared with one leader serving every region:</p>`,
+<p>The classic deployment puts one leader in each datacenter. Inside it nothing changes: the local leader replicates to local followers, as in the section on leaders and followers. Between datacenters, each leader ships its changes to the others asynchronously, so a write is confirmed as soon as the local leader has it. Compared with one leader serving every region:</p>`,
         },
         {
           type: "table",
           title: "Across datacenters: one leader vs one leader per datacenter",
           headers: ["", "Single leader for all regions", "One leader per datacenter"],
           rows: [
-            ["Write latency", "Every write from a remote region crosses the wide-area network before it is acknowledged, adding hundreds of milliseconds from another continent.", "Writes commit in the local datacenter; the inter-datacenter delay is hidden from users because replication happens afterwards."],
-            ["A datacenter goes down", "If it holds the leader, writes stop everywhere until a follower in another region is promoted.", "Every other datacenter keeps accepting writes; the failed one catches up when it returns. No cross-region failover."],
-            ["Flaky link between datacenters", "Remote writes travel over the link synchronously, so packet loss and slowdowns hit users directly.", "Asynchronous replication rides out a bad link: changes queue up and are delivered when it recovers."],
-            ["Two users write the same record at once", "The leader orders the writes; nothing to reconcile.", "Both writes are accepted in different places and must be reconciled later: write conflicts."],
+            ["Write latency", "Every write from a remote region crosses the wide-area network before it is acknowledged. From another continent, that adds hundreds of milliseconds.", "Writes commit in the local datacenter. Users don't wait for replication between datacenters, which happens after the commit."],
+            ["A datacenter goes down", "If it holds the leader, writes stop everywhere until a follower in another region is promoted.", "Every other datacenter keeps accepting writes, and the failed one catches up when it returns. No cross-region failover."],
+            ["Flaky link between datacenters", "Remote writes travel over the link synchronously, so packet loss and slowdowns hit users directly.", "Asynchronous replication rides out a bad link. Changes queue up and are delivered when it recovers."],
+            ["Two users write the same record at once", "The leader orders the writes, so there is nothing to reconcile.", "Both writes are accepted in different places and must be reconciled later. These are write conflicts."],
           ],
           note: "The first three rows are why teams choose multi-leader. The last row is the price.",
         },
         {
           type: "text",
           html: `<h3>Usually a bolt-on, with surprises</h3>
-<p>For relational databases, multi-leader support has mostly come from add-ons: as of the book, BDR for PostgreSQL (since folded into EDB Postgres Distributed), Tungsten Replicator for MySQL and GoldenGate for Oracle. The core databases were built for a single writer, so features that assume one node sees every write first can misbehave. Two leaders handing out auto-increment keys will both issue id 1001; MySQL's <code>auto_increment_increment</code> and <code>auto_increment_offset</code> exist so you can tell two writers "you take the odd ids, you take the even ones". Triggers and integrity constraints raise similar questions. The book's advice is blunt: treat multi-leader as dangerous territory and avoid it when you can.</p>
-<p>Not everything sold as "multi-primary" works this way. Galera Cluster and MySQL Group Replication's multi-primary mode let any node accept a transaction, but certify it against the other nodes at commit time and reject it if it conflicts with one already committed. They avoid after-the-fact conflicts by paying coordination latency on every commit, which is why they run within one region, not across continents.</p>
+<p>For relational databases, multi-leader support has mostly come from add-ons. As of the book, these were BDR for PostgreSQL (since folded into EDB Postgres Distributed), Tungsten Replicator for MySQL and GoldenGate for Oracle. The core databases were built for a single writer, so features that assume one node sees every write first can misbehave.</p>
+<p>Take auto-increment keys. Two leaders handing them out will both issue id 1001. MySQL's <code>auto_increment_increment</code> and <code>auto_increment_offset</code> exist so you can tell two writers "you take the odd ids, you take the even ones". Triggers and integrity constraints raise similar questions. The book's advice is blunt: treat multi-leader as dangerous territory and avoid it when you can.</p>
+<p>Not everything sold as "multi-primary" works this way. Galera Cluster and MySQL Group Replication's multi-primary mode let any node accept a transaction. At commit time they certify it against the other nodes, and they reject it if it conflicts with one already committed. That avoids after-the-fact conflicts, but every commit pays coordination latency. That is why they run within one region, not across continents.</p>
 <h3>Every phone is a datacenter</h3>
-<p>Now take the calendar that must work offline on a phone, a laptop and a tablet. Each device keeps a local database that accepts writes (a leader) and syncs with the others whenever it has a connection. That is multi-leader replication in which each "datacenter" is one device and the network is extremely unreliable: replication lag can be hours or days. CouchDB was designed for this mode, and PouchDB runs the same replication protocol in the browser. Ink &amp; Switch's 2019 essay "Local-first software" argues that many apps should be built this way by default.</p>
+<p>Now take the calendar that must work offline on a phone, a laptop and a tablet. Each device keeps a local database that accepts writes, so each is a leader, and it syncs with the others whenever it has a connection. That is multi-leader replication where each "datacenter" is one device and the network is extremely unreliable. Replication lag can be hours or days.</p>
+<p>CouchDB was designed for this mode, and PouchDB runs the same replication protocol in the browser. Ink &amp; Switch's 2019 essay "Local-first software" argues that many apps should be built this way by default.</p>
 <h3>Collaborative editing is the same problem at keystroke size</h3>
-<p>In Google Docs or Etherpad, each person's edits apply instantly to their local copy and reach the others afterwards: multi-leader replication in miniature. Locking the document while one person edits would avoid conflicts, but that is single-leader replication with a transaction on the leader, and everyone else waits. Fluid collaboration makes the unit of change tiny (a keystroke) and takes no locks, which buys responsiveness and brings back every multi-leader problem, conflicts included.</p>`,
+<p>In Google Docs or Etherpad, each person's edits apply instantly to their local copy and reach the others afterwards. That is multi-leader replication in miniature. You could lock the document while one person edits, which avoids conflicts. But that is single-leader replication with a transaction on the leader, and everyone else waits.</p>
+<p>Fluid collaboration does the opposite. It makes the unit of change tiny (a keystroke) and takes no locks. That buys responsiveness, and it brings back every multi-leader problem, conflicts included.</p>`,
         },
         {
           type: "analogy",
           title: "Analogy: a family with paper calendars",
-          html: `<p>Imagine a family in which everyone carries their own paper copy of the household calendar. Anyone can write in theirs at any time, even on a hike with no signal, and at dinner everyone copies the others' new entries. Nobody waits for anybody. But two people can each book the car for Saturday morning in their own copy, and the clash surfaces only at dinner, after both have made plans. That is multi-leader replication: independent writes now, reconciliation later.</p>`,
+          html: `<p>Imagine a family in which everyone carries their own paper copy of the household calendar. Anyone can write in theirs at any time, even on a hike with no signal. At dinner, everyone copies the others' new entries. Nobody waits for anybody.</p>
+<p>But two people can each book the car for Saturday morning in their own copy, and the clash surfaces only at dinner, after both have made plans. That is multi-leader replication: independent writes now, reconciliation later.</p>`,
         },
         {
           type: "text",
           html: `<h3>Who sends changes to whom: replication topologies</h3>
-<p>With more than two leaders you must decide the paths along which writes travel. In a <strong>circular</strong> topology each leader forwards writes (its own and the ones it received) to the next leader around a ring. In a <strong>star</strong>, one designated hub forwards writes to all the others; the idea generalizes to a tree. In an <strong>all-to-all</strong> topology every leader sends its writes directly to every other leader.</p>`,
+<p>With more than two leaders you must decide the paths along which writes travel.</p>
+<p>In a <strong>circular</strong> topology, each leader forwards writes to the next leader around a ring. It forwards its own writes and the ones it received. In a <strong>star</strong>, one designated hub forwards writes to all the others. The idea generalizes to a tree. In an <strong>all-to-all</strong> topology, every leader sends its writes directly to every other leader.</p>`,
         },
         {
           type: "diagram",
@@ -64,8 +76,9 @@ DDIA.registerDeepDive("ch5", {
         },
         {
           type: "text",
-          html: `<p>In circular and star topologies a write passes through several nodes before it has reached all of them. To stop it from circulating forever, every node tags each write it forwards with its own identifier and ignores any incoming write that already carries its tag; MySQL uses server IDs for this. The weakness is fragility: if one node in the ring, or the hub of the star, fails, writes stop flowing between the remaining nodes until someone reconfigures the topology, usually by hand. When the book was written, circular was the only topology MySQL supported by default.</p>
-<p>All-to-all has no such single point of failure, because every write has many paths. Its problem is subtler: some links are faster than others, so replication messages can <strong>overtake</strong> each other. The diagram below is the classic case.</p>`,
+          html: `<p>In circular and star topologies, a write passes through several nodes before it has reached all of them. To stop it from circulating forever, every node tags each write it forwards with its own identifier. A node ignores any incoming write that already carries its tag. MySQL uses server IDs for this.</p>
+<p>The weakness is fragility. If one node in the ring, or the hub of the star, fails, writes stop flowing between the remaining nodes. They stay stopped until someone reconfigures the topology, usually by hand. When the book was written, circular was the only topology MySQL supported by default.</p>
+<p>All-to-all has no such single point of failure, because every write has many paths. Its problem is subtler. Some links are faster than others, so replication messages can <strong>overtake</strong> each other. The diagram below is the classic case.</p>`,
         },
         {
           type: "diagram",
@@ -75,57 +88,59 @@ DDIA.registerDeepDive("ch5", {
         },
         {
           type: "text",
-          html: `<p>This is a causality problem with the same shape as the consistent prefix anomaly in the section on replication lag: the update depends on the insert, so every replica must apply the insert first. Attaching a wall-clock timestamp to each write does not fix it. Leaders' clocks cannot be trusted to agree closely enough (Chapter 8), so a causally later write can carry an earlier timestamp, and even a perfect timestamp would not tell leader 2 that an earlier write is still on its way. What works is a <strong>version vector</strong>, which records which writes a node had seen when it made a change; the section on concurrent writes builds it up step by step.</p>`,
+          html: `<p>This is a causality problem. It has the same shape as the consistent prefix anomaly in the section on replication lag. The update depends on the insert, so every replica must apply the insert first.</p>
+<p>Attaching a wall-clock timestamp to each write does not fix it. Leaders' clocks cannot be trusted to agree closely enough (Chapter 8), so a causally later write can carry an earlier timestamp. And even a perfect timestamp would not tell leader 2 that an earlier write is still on its way.</p>
+<p>What works is a <strong>version vector</strong>, which records which writes a node had seen when it made a change. The section on concurrent writes builds it up step by step.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "Amazon DynamoDB global tables", tag: "Multi-Region writes", html: "Global tables keep replicas of a table in several AWS Regions, and any replica accepts writes. In the original, eventually consistent mode, concurrent updates to the same item are reconciled by last-writer-wins, so one of them is dropped. AWS later added a multi-Region strong consistency option, which avoids conflicts by coordinating writes across Regions at the cost of latency." },
-            { org: "CouchDB and PouchDB", tag: "Offline sync", html: "CouchDB was built around multi-master replication for occasionally connected clients. PouchDB implements the same replication protocol in the browser, so a web app keeps working offline and syncs when the network returns." },
-            { org: "Google Docs", year: "2010", tag: "Collaboration", html: "Google Docs synchronizes concurrent edits with operational transformation: each edit travels as a small operation, a central server puts operations in order, and concurrent operations are transformed against each other so every collaborator converges. Your own keystrokes apply locally at once, which is what makes it feel multi-leader. Google described the approach on its Drive blog in 2010." },
-            { org: "Galera Cluster", tag: "The synchronous contrast", html: "Galera provides multi-primary replication for MySQL and MariaDB with certification-based conflict detection: a transaction that conflicts with one already committed on another node fails certification, and its client receives a deadlock error at commit." },
+            { org: "Amazon DynamoDB global tables", tag: "Multi-Region writes", html: "Global tables keep replicas of a table in several AWS Regions, and any replica accepts writes. In the original, eventually consistent mode, concurrent updates to the same item are reconciled by last-writer-wins, so one of them is dropped. AWS later added a multi-Region strong consistency option. It avoids conflicts by coordinating writes across Regions, at the cost of latency." },
+            { org: "CouchDB and PouchDB", tag: "Offline sync", html: "CouchDB was built around multi-master replication for occasionally connected clients. PouchDB implements the same replication protocol in the browser. A web app can keep working offline and sync when the network returns." },
+            { org: "Google Docs", year: "2010", tag: "Collaboration", html: "Google Docs synchronizes concurrent edits with operational transformation. Each edit travels as a small operation. A central server puts the operations in order, and concurrent operations are transformed against each other so every collaborator converges. Your own keystrokes apply locally at once, which is what makes it feel multi-leader. Google described the approach on its Drive blog in 2010." },
+            { org: "Galera Cluster", tag: "The synchronous contrast", html: "Galera provides multi-primary replication for MySQL and MariaDB, with certification-based conflict detection. A transaction that conflicts with one already committed on another node fails certification, and its client receives a deadlock error at commit." },
           ],
         },
         {
           type: "callout",
           tone: "warning",
           title: "Read the docs, then test",
-          html: `<p>The book warns that conflict detection was poorly implemented in many multi-leader tools of its time: BDR did not provide causal ordering of writes, and Tungsten Replicator did not even try to detect conflicts. Products have changed since, but the lesson has not. Before trusting a multi-leader system, find out exactly how it orders and reconciles writes, then test it with concurrent writes to the same record and with a broken link between sites.</p>`,
+          html: `<p>The book warns that conflict detection was poorly implemented in many multi-leader tools of its time. BDR did not provide causal ordering of writes, and Tungsten Replicator did not even try to detect conflicts. Products have changed since, but the lesson has not. Before trusting a multi-leader system, find out exactly how it orders and reconciles writes. Then test it with concurrent writes to the same record and with a broken link between sites.</p>`,
         },
         {
           type: "tradeoffs",
           prosLabel: "What multi-leader buys",
           consLabel: "What it costs",
           pros: [
-            "Writes commit at local latency in every region; the inter-region delay is hidden from users.",
+            "Writes commit at local latency in every region. The inter-region delay is hidden from users.",
             "A datacenter outage is not a failover event: the other datacenters simply keep accepting writes.",
-            "Tolerates slow or flaky links between regions, and even devices that stay offline for days.",
-            "Makes offline-first apps and real-time collaboration possible, where waiting for a remote leader is not acceptable.",
+            "It tolerates slow or flaky links between regions, and even devices that stay offline for days.",
+            "Offline-first apps and real-time collaboration become possible, because neither can wait for a remote leader.",
           ],
           cons: [
-            "Concurrent writes to the same data are accepted in different places, so you must choose, and live with, a conflict resolution rule.",
+            "Concurrent writes to the same data are accepted in different places, so you must choose a conflict resolution rule and live with it.",
             "Rules that need a global view (unique usernames, room bookings, auto-increment keys) cannot be enforced by any one leader.",
-            "Causality across leaders needs extra machinery such as version vectors, or replicas apply dependent writes out of order.",
+            "Causality across leaders needs extra machinery such as version vectors. Without it, replicas apply dependent writes out of order.",
             "Usually retrofitted onto databases built for one writer, so triggers, constraints and tooling behave in surprising ways.",
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Multi-leader comes up whenever a design spans regions or must work offline. A strong answer names the payoff (local writes, no cross-region failover) and in the same breath the conflict story: route each user's writes to a home region to avoid most conflicts, and state which resolution rule handles the rest.</p>
-<p>Expect the follow-up "so Spanner or CockroachDB is multi-leader, since it takes writes in every region?" It is not. Spanner, CockroachDB and YugabyteDB accept a request anywhere but route each write to the single consensus leader of that key's range, so writes are ordered and never reconciled asynchronously; the price is a cross-region round trip whenever that leader is far away. Multi-leader in this chapter's sense means each region commits locally and sorts out disagreements afterwards.</p>`,
+          html: `<p>Interviewers raise multi-leader whenever a design spans regions or must work offline. They want to hear the payoff (local writes, no cross-region failover) and, in the same breath, the conflict story. A good answer goes like this. Route each user's writes to a home region so most conflicts never happen. Then say which resolution rule handles the rest.</p>
+<p>Expect the follow-up: "So Spanner or CockroachDB is multi-leader, since it takes writes in every region?" It is not. Spanner, CockroachDB and YugabyteDB accept a request anywhere, but they route each write to the single consensus leader of that key's range. Writes are ordered and never reconciled asynchronously. The price is a cross-region round trip whenever that leader is far away. Multi-leader in this chapter's sense means each region commits locally and sorts out disagreements afterwards.</p>`,
         },
         {
           type: "quiz",
           q: "In an all-to-all multi-leader setup, leader 2 receives <code>UPDATE row 7</code> before <code>INSERT row 7</code>. Why doesn't attaching a wall-clock timestamp to every write fix the ordering?",
           options: [
             "Timestamps would make each replication message too large to send efficiently",
-            "Leaders' clocks can't be trusted to agree, so the update may carry an earlier timestamp than the insert it depends on; ordering needs causal information such as version vectors",
+            "Leaders' clocks can't be trusted to agree, so the update may carry an earlier timestamp than the insert it depends on. Ordering needs causal information such as version vectors",
             "Timestamps only help in circular and star topologies, where every write passes through every node",
             "It would fix it, provided leader 2 also waits a fixed delay before applying each write",
           ],
           answer: 1,
-          explain: "Ordering by timestamp assumes the leaders' clocks agree. With skew, leader 3's clock can lag leader 1's, so the update looks older than the insert it builds on; and even a correct timestamp doesn't tell leader 2 that an earlier write is still in flight. A version vector records directly that the update was made after seeing the insert. Option D is the tempting one, but a fixed wait only makes the anomaly rarer (any delay longer than the wait still breaks it), still trusts clocks, and adds that latency to every write.",
+          explain: "Ordering by timestamp assumes the leaders' clocks agree. With skew, leader 3's clock can lag leader 1's, so the update looks older than the insert it builds on. And even a correct timestamp doesn't tell leader 2 that an earlier write is still in flight. A version vector records directly that the update was made after seeing the insert. Option D is the tempting one. A fixed wait only makes the anomaly rarer, because any delay longer than the wait still breaks it. It also still trusts clocks, and it adds that latency to every write.",
         },
       ],
     },
@@ -137,76 +152,87 @@ DDIA.registerDeepDive("ch5", {
       concepts: ["write-conflicts", "conflict-avoidance", "conflict-resolution-strategies", "operational-transformation"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Two people can edit the same thing in different regions, and both can hear "saved" even though their copies disagree. Send all edits for that one item to the same place, or have every copy follow the same rule to settle the clash.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>A wiki page is titled <em>A</em>. At the same moment, Alice in Europe renames it to <em>B</em> and Bob in the US renames it to <em>C</em>. Each local leader accepts its write at once and tells its user "saved". Then the replication messages cross the Atlantic. If each leader simply applies whatever arrives, Europe ends up showing <em>C</em>, the US shows <em>B</em>, and they stay different forever.</p>
-<p>A single leader would never get here: it would order the two writes, making the second one wait for the first or rejecting it so the user could retry. With several leaders the conflict surfaces only later, asynchronously, when both users have moved on and there is nobody left to ask.</p>`,
+<p>A single leader would never get here. It would order the two writes, either making the second one wait for the first or rejecting it so the user could retry. With several leaders the conflict surfaces only later, asynchronously. By then both users have moved on, and there is nobody left to ask.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Multi-leader systems cannot prevent concurrent writes, so there are two honest options: <strong>avoid</strong> conflicts by sending every write for a record to one home leader, or <strong>converge</strong> by making every replica apply the same deterministic resolution rule. Either way, choose consciously how much data that rule is allowed to throw away.</p>`,
+          html: `<p>Multi-leader systems cannot prevent concurrent writes, so there are two honest options. You can <strong>avoid</strong> conflicts by sending every write for a record to one home leader. Or you can <strong>converge</strong>: give every replica a deterministic rule, one that gives the same result for the same conflicting edits. Either way, choose consciously how much data that rule is allowed to throw away.</p>`,
         },
         {
           type: "text",
           html: `<h3>Why not catch the conflict while the user is still there?</h3>
-<p>You could make each leader wait until a write has replicated to every other leader before confirming it, and detect conflicts synchronously. But then every write pays the inter-datacenter round trip and fails whenever a link is down, which throws away the main reason for running several leaders. If you need that, single-leader replication is simpler.</p>
+<p>You could make each leader wait until a write has replicated to every other leader before confirming it, and detect conflicts synchronously. But then every write pays the inter-datacenter round trip, and it fails whenever a link is down. That throws away the main reason for running several leaders. If you need that, single-leader replication is simpler.</p>
 <h3>Avoidance: give every record a home</h3>
-<p>The simplest and most often recommended strategy is to make conflicts impossible: route all writes for a given record through the same leader. In an app where users mostly edit their own data, each user gets a home datacenter (usually the nearest) that receives all of their writes, while reads can still be served anywhere. From that user's point of view the system is single-leader.</p>
-<p>Avoidance breaks down when a record's home has to change: its datacenter fails and traffic moves elsewhere, or the user relocates and is now closer to another region. During the switchover, writes for the same record can land on two leaders, and conflicts are possible again.</p>
+<p>The simplest and most often recommended strategy is to make conflicts impossible: route all writes for a given record through the same leader. Say users mostly edit their own data. Then each user gets a home datacenter (usually the nearest) that receives all of their writes, while reads can still be served anywhere. From that user's point of view, the system is single-leader.</p>
+<p>Avoidance breaks down when a record's home has to change. Its datacenter may fail and traffic moves elsewhere, or the user may relocate and now be closer to another region. During the switchover, writes for the same record can land on two leaders, and conflicts are possible again.</p>
 <h3>Convergence: every replica must pick the same winner</h3>
-<p>With one leader the final value is simply the last write in the leader's order. With several leaders there is no single order: Europe saw B then C, the US saw C then B, and neither order is more correct than the other. Applying writes in arrival order therefore guarantees divergence, so a multi-leader database needs <strong>convergent</strong> resolution: once every change has replicated, every replica holds the same value. The common ways to get there:</p>
+<p>With one leader, the final value is simply the last write in the leader's order. With several leaders there is no single order. Europe saw B then C, the US saw C then B, and neither order is more correct than the other. Applying writes in arrival order therefore guarantees divergence.</p>
+<p>A multi-leader database needs <strong>convergent</strong> resolution. That means once every change has replicated, every replica holds the same value. The common ways to get there:</p>
 <ol>
-<li><strong>Highest write ID wins.</strong> Give every write a unique ID (a timestamp, a long random number, a UUID or a hash of the key and value) and keep the write with the highest one. With timestamps this is <strong>last write wins (LWW)</strong>: very popular, and it silently discards every other concurrent write.</li>
-<li><strong>Highest replica ID wins.</strong> Number the replicas and let writes from the higher-numbered one win. Equally deterministic, equally lossy.</li>
+<li><strong>Highest write ID wins.</strong> Give every write a unique ID, such as a timestamp, a long random number, a UUID or a hash of the key and value. Keep the write with the highest one. With timestamps this is <strong>last write wins (LWW)</strong>. It is very popular, and it silently discards every other concurrent write.</li>
+<li><strong>Highest replica ID wins.</strong> Number the replicas and let writes from the higher-numbered one win. This gives the same answer everywhere, and it is just as lossy.</li>
 <li><strong>Merge the values.</strong> For example, sort them and concatenate, so the title becomes "B/C". Nothing is lost, but the result may be something nobody typed.</li>
 <li><strong>Keep the conflict.</strong> Record all conflicting versions in an explicit data structure and resolve later in application code, possibly by asking the user.</li>
 </ol>
-<p>The sandbox below lets you play Alice and Bob, with an adjustable delay between the datacenters (600 ms by default). Make them edit at the same moment and switch between the rules under <strong>On conflict</strong>. Then try avoidance in two forms: the <strong>Route this page to its home DC (EU)</strong> toggle, or the <strong>Single leader (EU)</strong> architecture, and watch what happens to Bob's latency and to his writes when the link goes down.</p>`,
+<p>In the sandbox you can play Alice and Bob. The delay between datacenters starts at 600 ms, and you can change it. Make them edit at the same moment and switch between the rules under <strong>On conflict</strong>. Then try two ways to avoid conflicts: turn on <strong>Route this page to its home DC (EU)</strong>, or choose <strong>Single leader (EU)</strong>. Watch how long Bob's writes take and what happens to them when the link goes down.</p>`,
         },
         {
           type: "viz",
           id: "ch5/multi-leader-conflict",
           title: "Multi-leader write conflicts",
-          caption: "Try <strong>Both edit at once</strong> with 'Apply in arrival order', then with each of the other rules. Notice that only the naive rule leaves the datacenters disagreeing, that last write wins and replica ID quietly discard an edit someone was told was saved, and that <strong>Single leader (EU)</strong> removes the conflict but makes Bob's write slow, or impossible once you turn on <strong>Link down</strong>.",
+          caption: "Try <strong>Both edit at once</strong> with 'Apply in arrival order', then with each of the other rules. Notice three things. Only the naive rule leaves the datacenters disagreeing. Last write wins and replica ID both quietly discard an edit that someone was told was saved. And <strong>Single leader (EU)</strong> removes the conflict but makes Bob's write slow, or impossible once you turn on <strong>Link down</strong>.",
         },
         {
           type: "table",
           title: "Resolution rules compared (the first five are in the sandbox)",
           headers: ["Rule", "Replicas converge?", "Loses data?", "Where you'll meet it"],
           rows: [
-            ["Apply in arrival order", "<span class=\"hl-bad\">No</span>: each keeps whatever arrived last", "Replicas disagree forever", "Nowhere on purpose; it is the bug the other rules exist to fix"],
+            ["Apply in arrival order", "<span class=\"hl-bad\">No</span>: each keeps whatever arrived last", "Replicas disagree forever", "Nowhere on purpose. It is the bug the other rules exist to fix"],
             ["Last write wins (timestamp)", "Yes", "<span class=\"hl-bad\">Yes, silently</span>: all but one concurrent write vanish", "Cassandra (its only rule for regular cells), DynamoDB global tables in their original mode, Cosmos DB's default"],
-            ["Higher replica ID wins", "Yes", "Yes, and always the same side's writes", "Typically as a tie-breaker inside other rules, e.g. for equal timestamps"],
-            ["Merge values", "Yes", "No, but the merged value may be junk (\"B/C\")", "Text a human will tidy up; set unions such as shopping carts"],
+            ["Higher replica ID wins", "Yes", "Yes, and always the same side's writes", "Usually as a tie-breaker inside other rules, for example when timestamps are equal"],
+            ["Merge values", "Yes", "No, but the merged value may be junk (\"B/C\")", "Text a human will tidy up, and set unions such as shopping carts"],
             ["Keep all versions, resolve later", "Yes, once someone resolves", "No", "CouchDB's conflict revisions, Riak siblings"],
-            ["Types that merge themselves (CRDTs, OT)", "Yes", "No, within what the type can express", "Riak data types, Redis Enterprise Active-Active, Google Docs (OT)"],
+            ["Types that merge themselves (CRDTs, operational transformation)", "Yes", "No, within what the type can express", "Riak data types, Redis Enterprise Active-Active, Google Docs (operational transformation)"],
           ],
         },
         {
           type: "text",
           html: `<h3>Custom resolution: on write or on read</h3>
-<p>Because the right rule depends on the data, many multi-leader tools let you supply your own conflict handler, which runs at one of two moments:</p>
+<p>The right rule depends on the data. So many multi-leader tools let you supply your own conflict handler, which runs at one of two moments:</p>
 <ul>
-<li><strong>On write.</strong> The database calls your handler as soon as its replication stream reveals a conflict; Bucardo, for instance, lets you write the handler as a snippet of Perl. It runs in a background process, so it must be quick and cannot ask the user anything.</li>
-<li><strong>On read.</strong> The database stores every conflicting version. The next read returns all of them; the application, or the user, picks or merges and writes the result back. CouchDB works this way.</li>
+<li><strong>On write.</strong> The database calls your handler as soon as its replication stream reveals a conflict. Bucardo, for instance, lets you write the handler as a snippet of Perl. It runs in a background process, so it must be quick and cannot ask the user anything.</li>
+<li><strong>On read.</strong> The database stores every conflicting version. The next read returns all of them, and the application, or the user, picks or merges and writes the result back. CouchDB works this way.</li>
 </ul>
-<p>Either way, resolution happens per row or per document, not per transaction. If one transaction atomically changed three records and all three conflict, each is resolved on its own, so the outcome need not match any transaction anybody actually ran.</p>
+<p>Either way, resolution happens per row or per document, not per transaction. Suppose one transaction atomically changed three records and all three conflict. Each is resolved on its own, so the outcome need not match any transaction anybody actually ran.</p>
 <h3>Data that merges itself</h3>
-<p>Correct merge code is surprisingly hard to write (Amazon's shopping cart, in the section on concurrent writes, is the classic cautionary tale), which motivated research into data that merges itself. <strong>CRDTs</strong> are data types such as counters, sets, maps and ordered lists that replicas can always merge into the same sensible result; Riak 2.0 shipped several. <strong>Mergeable persistent data structures</strong> keep explicit history, like Git, and use a three-way merge. <strong>Operational transformation</strong> (OT), the algorithm behind Etherpad and Google Docs, was designed for concurrent edits to an ordered list, such as the characters of a document: each edit travels as an operation like "insert <em>x</em> at position 5", and a replica that has already applied a concurrent edit transforms the incoming one (shifting its position) before applying it, with a central server fixing the order. When the book was written these ideas were only starting to appear in databases; the section on concurrent writes shows how CRDTs work.</p>
+<p>Correct merge code is surprisingly hard to write. Amazon's shopping cart, in the section on concurrent writes, is the classic cautionary tale. That difficulty motivated research into data that merges itself.</p>
+<p><strong>CRDTs</strong> (conflict-free replicated data types) are data types such as counters, sets, maps and ordered lists that replicas can always merge into the same sensible result. Riak 2.0 shipped several. <strong>Mergeable persistent data structures</strong> keep explicit history, like Git, and use a three-way merge.</p>
+<p><strong>Operational transformation</strong> (OT) is the algorithm behind Etherpad and Google Docs. It was designed for concurrent edits to an ordered list, such as the characters of a document. Each edit travels as an operation like "insert <em>x</em> at position 5". A replica that has already applied a concurrent edit transforms the incoming one, shifting its position, before applying it. A central server fixes the order.</p>
+<p>When the book was written, these ideas were only starting to appear in databases. The section on concurrent writes shows how CRDTs work.</p>
 <h3>What counts as a conflict?</h3>
-<p>Some conflicts are obvious: two writes set the same field of the same record to different values. Others are invisible to the database. Take a meeting-room booking app running multi-leader across two regions, where two people book Room 3 for 10:00 on different leaders. Each booking is a new row, so no record was written twice and row-level conflict detection sees nothing, yet the room is double-booked. The broken rule spans rows; <a href="#/ch7/learn/write-skew-phantoms">Chapter 7 calls this pattern write skew</a>, and <a href="#/ch12/learn/enforcing-constraints">Chapter 12</a> returns to enforcing such constraints. Research systems saw this early: Xerox PARC's Bayou was built around a meeting-room scheduler (see the card below).</p>`,
+<p>Some conflicts are obvious: two writes set the same field of the same record to different values. Others are invisible to the database.</p>
+<p>Take a meeting-room booking app running multi-leader across two regions. Two people book Room 3 for 10:00 on different leaders. Each booking is a new row, so no record was written twice, and row-level conflict detection sees nothing. Yet the room is double-booked. The broken rule spans rows. <a href="#/ch7/learn/write-skew-phantoms">Chapter 7 calls this pattern write skew</a>, and <a href="#/ch12/learn/enforcing-constraints">Chapter 12</a> returns to enforcing such constraints. Research systems saw this early: Xerox PARC's Bayou was built around a meeting-room scheduler (see the card below).</p>`,
         },
         {
           type: "callout",
           tone: "insight",
           title: "Every rule decides whose acknowledged write disappears",
-          html: `<p>Resolution runs long after both users were told "saved". Last write wins, replica ID and even merging are policies for overriding a promise you already made. That makes the choice a product decision as much as a database setting: losing one of two simultaneous profile-photo changes is harmless, losing an item someone put in their cart is not. Choose the rule per kind of data, not once for the whole database.</p>`,
+          html: `<p>Resolution runs long after both users were told "saved". Last write wins, replica ID and even merging are policies for overriding a promise you already made. That makes the choice a product decision as much as a database setting. Losing one of two simultaneous profile-photo changes is harmless. Losing an item someone put in their cart is not. Choose the rule per kind of data, not once for the whole database.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "CouchDB", tag: "Resolve on read", html: "When replicas diverge, CouchDB deterministically picks a winning revision so every node shows the same document, but keeps the losing revisions and lists them in the document's <code>_conflicts</code> field. The application reads them, merges, and writes back a resolution." },
-            { org: "Azure Cosmos DB", tag: "Multi-region writes", html: "With multi-region writes, Cosmos DB resolves conflicts by default with last-writer-wins on a timestamp or another numeric property you choose. You can instead register a custom merge stored procedure; conflicts it doesn't resolve go to a conflicts feed for the application." },
-            { org: "Figma", year: "2019", tag: "Deliberately simple", html: "Figma's engineering post on multiplayer explains that it is not a true CRDT system: a central server is the authority, and each property of each object behaves like a last-writer-wins register. That is acceptable because two people rarely change the same property of the same object at the same instant." },
+            { org: "CouchDB", tag: "Resolve on read", html: "When replicas diverge, CouchDB picks a winning revision by a fixed rule, so every node shows the same document. It keeps the losing revisions and lists them in the document's <code>_conflicts</code> field. The application reads them, merges, and writes back a resolution." },
+            { org: "Azure Cosmos DB", tag: "Multi-region writes", html: "With multi-region writes, Cosmos DB by default resolves conflicts with last-writer-wins on a timestamp, or on another numeric property you choose. You can instead register a custom merge stored procedure. Conflicts it doesn't resolve go to a conflicts feed for the application." },
+            { org: "Figma", year: "2019", tag: "Deliberately simple", html: "Figma's engineering post on multiplayer explains that it is not a true CRDT system. A central server is the authority, and each property of each object behaves like a last-writer-wins register. That is acceptable because two people rarely change the same property of the same object at the same instant." },
             { org: "Bayou (Xerox PARC)", year: "1995", tag: "Research", html: "Bayou, a weakly consistent replicated storage system, attached a dependency check and an application-specific merge procedure to every write. Its running example was a meeting-room scheduler that picks an alternative time when two reservations collide." },
           ],
         },
@@ -216,12 +242,12 @@ DDIA.registerDeepDive("ch5", {
           prosLabel: "What it gives you",
           consLabel: "What it costs",
           pros: [
-            "No conflicts for that record in normal operation: the home leader orders its writes, exactly as a single leader would.",
+            "No conflicts for that record in normal operation. The home leader orders its writes, exactly as a single leader would.",
             "Users still write locally when their home is the nearest datacenter, which it usually is.",
-            "Simple to explain and reason about; there is no merge code to write or test.",
+            "Simple to explain and reason about, with no merge code to write or test.",
           ],
           cons: [
-            "Writes from anywhere else pay the round trip to the home datacenter (1,205 ms for Bob in the sandbox at its default 600 ms delay) and fail if it is unreachable.",
+            "Writes from anywhere else pay the round trip to the home datacenter, which is 1,205 ms for Bob in the sandbox at its default 600 ms delay. They fail if it is unreachable.",
             "Conflicts return whenever a home moves: datacenter failover, a user relocating, or a rebalancing of homes.",
             "Records written by many people in many places, such as a shared document or a global counter, have no natural home.",
           ],
@@ -229,20 +255,21 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Asked "two users edit the same record in different regions: what happens?", a strong answer has three parts. The mechanics: both writes succeed locally and the conflict is discovered later, asynchronously, so nobody can be asked at write time. The default: route each record's writes to a home region so most conflicts never happen. The rest: a resolution rule chosen per data type, with last write wins only where losing a concurrent write is acceptable, merges or CRDTs for sets and counters, and kept versions for documents a person can reconcile.</p>
-<p>Extra credit for spotting conflicts that span rows, such as double bookings or duplicate usernames, and saying they need a single place of enforcement (one leader for that data, or consensus), because no per-row resolution rule will ever see them.</p>`,
+          html: `<p>Interviewers ask something like "two users edit the same record in different regions: what happens?" A good answer has three parts.</p>
+<p>First, the mechanics. Both writes succeed locally, and the conflict is discovered later, asynchronously, so nobody can be asked at write time. Second, the default. Route each record's writes to a home region so most conflicts never happen. Third, the rest. Pick a resolution rule per data type. Use last write wins only where losing a concurrent write is acceptable. Use merges or CRDTs for sets and counters. Keep versions for documents a person can reconcile.</p>
+<p>For extra credit, spot conflicts that span rows, such as double bookings or duplicate usernames. Say they need a single place of enforcement (one leader for that data, or consensus), because no per-row resolution rule will ever see them.</p>`,
         },
         {
           type: "quiz",
           q: "A meeting-room app runs multi-leader across two regions. Two users book Room 3 for 10:00 on different leaders; each booking is a new row. Will row-level conflict detection flag it?",
           options: [
             "Yes, the database sees two writes to the same room",
-            "No: the two writes touch different rows, so there is no row-level conflict, yet an invariant spanning rows is broken",
+            "No. The two writes touch different rows, so there is no row-level conflict, yet a rule that spans rows is broken",
             "Yes, but only if last write wins is enabled",
             "Only in an all-to-all topology",
           ],
           answer: 1,
-          explain: "Replication conflict detection compares versions of the same record, and two inserts of different rows never collide, even though together they double-book the room. Option A is tempting, but 'same room' is an application rule the replication layer knows nothing about. Even a unique index on (room, time) is checked by each leader against its own data only, so both inserts are accepted and acknowledged; at best the clash surfaces later as a replication error, after both users were told the room is theirs. This is the multi-leader cousin of write skew (Chapter 7): enforce the rule in one place, by handling bookings on a single leader or with consensus.",
+          explain: "Replication conflict detection compares versions of the same record. Two inserts of different rows never collide, even though together they double-book the room. Option A is tempting, but 'same room' is an application rule that the replication layer knows nothing about. Even a unique index on (room, time) is checked by each leader against its own data only. So both inserts are accepted and acknowledged. At best the clash surfaces later as a replication error, after both users were told the room is theirs. This is the multi-leader cousin of write skew (Chapter 7). Enforce the rule in one place, by handling bookings on a single leader or with consensus.",
         },
       ],
     },
@@ -254,32 +281,38 @@ DDIA.registerDeepDive("ch5", {
       concepts: ["leaderless-replication", "quorum", "read-repair-anti-entropy"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>If several machines can save changes, one crash doesn't force you to put a new machine in charge. Ask enough copies when loading the data that at least one of them also confirmed the change you just saved.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Every leader-based design has a dangerous window each time the leader dies: the failure must be detected, a successor chosen and clients redirected, and during that window writes fail or, worse, get lost. Amazon's shopping cart came with a blunt requirement: adding an item must succeed even while servers, network links or whole datacenters are failing.</p>
-<p>The radical answer is to have no special node at all. If any replica can accept a write, there is nothing to fail over. But that creates a new problem: a replica that was down while writes happened comes back holding old data, and a reader might ask exactly that replica.</p>`,
+          html: `<p>Every leader-based design has a dangerous window each time the leader dies. The failure must be detected, a successor chosen and clients redirected. During that window, writes fail or, worse, get lost. Amazon's shopping cart came with a blunt requirement: adding an item must succeed even while servers, network links or whole datacenters are failing.</p>
+<p>The radical answer is to have no special node at all. If any replica can accept a write, there is nothing to fail over. But that creates a new problem. A replica that was down while writes happened comes back holding old data, and a reader might ask exactly that replica.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Send every write and every read to several replicas in parallel. If the replicas that confirmed a write (<strong>w</strong> of them) and the replicas a read hears from (<strong>r</strong>) are forced to overlap, which is guaranteed when <strong>w + r &gt; n</strong>, then at least one reply carries the newest version.</p>`,
+          html: `<p>Send every write and every read to several replicas in parallel. Let <strong>w</strong> be the number of replicas that confirmed a write, and <strong>r</strong> the number a read hears from. If <strong>w + r &gt; n</strong>, where n is the total number of replicas for the key, the two groups are forced to overlap. So at least one reply carries the newest version.</p>`,
         },
         {
           type: "text",
-          html: `<p><strong>Leaderless replication</strong> is not a new idea: several early replicated systems worked without a leader. The approach fell out of fashion while relational databases dominated, and returned after Amazon described Dynamo, its in-house store, in 2007. Riak, Cassandra and Voldemort are open-source datastores modeled on it, which is why the style is called <strong>Dynamo-style</strong>. (Amazon DynamoDB, despite the name, is a different design with a leader per partition; see the callout further down.)</p>
-<p>In some implementations the client sends each write to several replicas itself; in others a <strong>coordinator</strong> node does it on the client's behalf. Unlike a leader, a coordinator does not impose an order on writes. It fans the request out and counts the replies.</p>
+          html: `<p><strong>Leaderless replication</strong> is not a new idea: several early replicated systems worked without a leader. The approach fell out of fashion while relational databases dominated. It returned after Amazon described Dynamo, its in-house store, in 2007. Riak, Cassandra and Voldemort are open-source datastores modeled on it, which is why the style is called <strong>Dynamo-style</strong>. (Amazon DynamoDB, despite the name, is a different design with a leader per partition. See the callout further down.)</p>
+<p>In some implementations the client sends each write to several replicas itself. In others a <strong>coordinator</strong> node does it on the client's behalf. Unlike a leader, a coordinator does not impose an order on writes. It fans the request out and counts the replies.</p>
 <h3>Writing while a replica is down</h3>
-<p>Take three replicas, one of which is rebooting. A client sends a write to all three in parallel; the two available replicas accept it, and the client counts two acknowledgements out of three as success. No failover happens, because nothing needed to fail over.</p>
-<p>When the third replica returns it lacks that write, so a read from it alone would be stale. That is why reads also go to several replicas in parallel: the client may get different answers, and version numbers attached to the values tell it which is newest.</p>
+<p>Take three replicas, one of which is rebooting. A client sends a write to all three in parallel. The two available replicas accept it, and the client counts two acknowledgements out of three as success. No failover happens, because nothing needed to fail over.</p>
+<p>When the third replica returns, it lacks that write, so a read from it alone would be stale. That is why reads also go to several replicas in parallel. The client may get different answers, and version numbers attached to the values tell it which is newest.</p>
 <h3>Catching up: read repair and anti-entropy</h3>
 <p>Dynamo-style stores use two mechanisms to bring a returning replica up to date:</p>
 <ul>
 <li><strong>Read repair.</strong> When a read notices that some replica returned an older version, the newer value is written back to that replica. This works well for values that are read often.</li>
-<li><strong>Anti-entropy.</strong> A background process compares replicas and copies over whatever is missing. Unlike a leader's replication log, it copies writes in no particular order and possibly with a long delay. Dynamo and Cassandra compare <strong>Merkle trees</strong> (hash trees over key ranges), so two replicas can locate their differences without shipping all their data; in Cassandra, this is what <code>nodetool repair</code> does.</li>
+<li><strong>Anti-entropy.</strong> A background process compares replicas and copies over whatever is missing. Unlike a leader's replication log, it copies writes in no particular order, and possibly with a long delay. Dynamo and Cassandra compare <strong>Merkle trees</strong> (hash trees over key ranges), so two replicas can locate their differences without shipping all their data. In Cassandra, this is what <code>nodetool repair</code> does.</li>
 </ul>
-<p>Not every system has both. When the book was written Voldemort had no anti-entropy process, so a value that was rarely read could stay missing from some replicas indefinitely, which reduces durability.</p>
+<p>Not every system has both. When the book was written, Voldemort had no anti-entropy process. A value that was rarely read could stay missing from some replicas indefinitely, which reduces durability.</p>
 <h3>How many replies are enough? Quorums</h3>
-<p>Give every key <strong>n</strong> replicas. Require every write to be confirmed by <strong>w</strong> of them and every read to hear from at least <strong>r</strong>. If</p>
+<p>Give every key <strong>n</strong> replicas. Require every write to be confirmed by <strong>w</strong> of them, and every read to hear from at least <strong>r</strong>. If</p>
 <span class="formula">w + r &gt; n</span>
-<p>then the w replicas holding the newest write and the r replicas answering the read cannot be disjoint: there are not enough replicas for the two groups to avoid each other, so at least one replica in the read set has the latest value. Reads and writes that obey this rule are called <strong>quorum</strong> reads and writes.</p>`,
+<p>then the w replicas holding the newest write and the r replicas answering the read must share at least one replica. There aren't enough replicas for the two groups to avoid each other. So at least one replica in the read set has the latest value. Reads and writes that obey this rule are called <strong>quorum</strong> reads and writes.</p>`,
         },
         {
           type: "diagram",
@@ -289,17 +322,17 @@ DDIA.registerDeepDive("ch5", {
         },
         {
           type: "text",
-          html: `<p>The top row is the pigeonhole principle at work: five replicas cannot host two groups of three without sharing one. In the bottom row the groups have room to miss each other, and nothing stops a read from asking only replicas that never got the write.</p>
-<p>The parameters are usually configurable; Cassandra even lets each query choose its own consistency level. A common choice is an odd n (3 or 5) with w = r = (n + 1) / 2, a majority each. A read-heavy store might instead use w = n and r = 1: reads become fast and cheap, but a single unavailable replica makes every write fail.</p>
-<p>The same arithmetic tells you how many failures you can tolerate. Writes need w live replicas, so they survive n − w failures; reads survive n − r. With n = 3, w = 2, r = 2 you can lose one replica; with n = 5, w = 3, r = 3 you can lose two. Beyond that the operation returns an error, and it makes no difference whether the replica crashed, filled its disk or is cut off by the network: it simply didn't answer in time.</p>
-<p>One detail is easy to get wrong: in the basic model, requests go to <strong>all n</strong> replicas in parallel, and w and r are only how many responses the client waits for. That doubles as a latency tool: waiting for the fastest two of three hides a slow replica, which suits Dynamo's focus on the 99.9th percentile of latency rather than the average (Chapter 1's tail latency).</p>
-<p>In the sandbox you can change n, w and r, tap replicas to take them down, and read back what you wrote. <strong>Read hears from</strong> chooses whether a read uses a random r replicas or, in <strong>Worst case</strong> (the default), the r stalest reachable ones, which is what an unlucky network can deliver. Copies beyond the first w travel slowly (amber), so a read issued right after a write can catch them in flight. The sandbox starts with R3 one version behind, because it missed the last write while briefly down.</p>`,
+          html: `<p>The top row is the pigeonhole principle at work. Five replicas cannot host two groups of three without sharing one. In the bottom row, the groups have room to miss each other. Nothing stops a read from asking only replicas that never got the write.</p>
+<p>The parameters are usually configurable. Cassandra even lets each query choose its own consistency level. A common choice is an odd n (3 or 5) with w = r = (n + 1) / 2, so each is a majority. A read-heavy store might instead use w = n and r = 1. Reads become fast and cheap, but a single unavailable replica makes every write fail.</p>
+<p>The same arithmetic tells you how many failures you can tolerate. Writes need w live replicas, so they survive n − w failures. Reads survive n − r. With n = 3, w = 2, r = 2 you can lose one replica. With n = 5, w = 3, r = 3 you can lose two. Beyond that the operation returns an error. It makes no difference whether the replica crashed, filled its disk or was cut off by the network: it simply didn't answer in time.</p>
+<p>One detail is easy to get wrong. In the basic model, requests go to <strong>all n</strong> replicas in parallel, and w and r are only how many responses the client waits for. That doubles as a latency tool. Waiting for the fastest two of three hides a slow replica. This suits Dynamo's focus on the 99.9th percentile of latency rather than the average (Chapter 1's tail latency).</p>
+<p>In the sandbox you can change n, w and r, tap replicas to take them down, and read back what you wrote. <strong>Read hears from</strong> chooses whether a read uses a random r replicas or, in <strong>Worst case</strong> (the default), the r stalest reachable ones. That is what an unlucky network can deliver. Copies beyond the first w travel slowly (amber), so a read issued right after a write can catch them in flight. The sandbox starts with R3 one version behind, because it missed the last write while briefly down.</p>`,
         },
         {
           type: "viz",
           id: "ch5/quorum",
           title: "Quorums, read repair and sloppy quorums",
-          caption: "Try <strong>Read</strong> with the defaults: it is always fresh, and read repair brings R3 up to date. Then set w and r to 1, press <strong>Write</strong>, and press <strong>Read</strong> as soon as the write is acknowledged: the worst-case read hits a replica the slow copies have not reached yet. Back at w = 2, tap two of the three replicas to take them down and write: the client gets an error, yet the surviving replica keeps the value. Notice that read repair only fixes replicas that answered, while <strong>Run anti-entropy</strong> fixes them all. (The <strong>Sloppy quorum</strong> toggle is the subject of the next section.)",
+          caption: "Start with the defaults and press <strong>Read</strong>. You get the latest value, and read repair brings R3 up to date. Now set w and r to 1 and press <strong>Write</strong>. As soon as you see the acknowledgement, press <strong>Read</strong> again. In <strong>Worst case</strong> mode, the read can return from a replica that hasn't received the new value yet. Set w back to 2, tap two of the three replicas to take them down, and press <strong>Write</strong>. The client gets an error, but the surviving replica still stores the new value. Read repair updates only replicas that answered. <strong>Run anti-entropy</strong> can update reachable replicas even if they didn't answer the read. You'll try <strong>Sloppy quorum</strong> in the next section.",
         },
         {
           type: "table",
@@ -309,57 +342,59 @@ DDIA.registerDeepDive("ch5", {
             ["3,&nbsp;2,&nbsp;2", "Yes&nbsp;(4&nbsp;&gt;&nbsp;3)", "1 replica down", "1 replica down", "The balanced default: the Dynamo paper's common configuration, Cassandra QUORUM with replication factor 3"],
             ["5,&nbsp;3,&nbsp;3", "Yes&nbsp;(6&nbsp;&gt;&nbsp;5)", "2 down", "2 down", "More failures tolerated, at the cost of two more copies"],
             ["3,&nbsp;3,&nbsp;1", "Yes&nbsp;(4&nbsp;&gt;&nbsp;3)", "<span class=\"hl-bad\">0</span>: any failure blocks writes", "2 down", "Read-heavy data where cheap reads matter more than write availability"],
-            ["3,&nbsp;1,&nbsp;3", "Yes&nbsp;(4&nbsp;&gt;&nbsp;3)", "2 down", "<span class=\"hl-bad\">0</span>: any failure blocks reads", "Rare: fast, available writes; slow, fragile reads"],
-            ["3,&nbsp;1,&nbsp;1", "<span class=\"hl-bad\">No</span>&nbsp;(2&nbsp;≤&nbsp;3)", "2 down", "2 down", "Lowest latency where stale reads are acceptable (Cassandra ONE for both)"],
+            ["3,&nbsp;1,&nbsp;3", "Yes&nbsp;(4&nbsp;&gt;&nbsp;3)", "2 down", "<span class=\"hl-bad\">0</span>: any failure blocks reads", "Rare. Writes are fast and available, but reads are slow and fragile"],
+            ["3,&nbsp;1,&nbsp;1", "<span class=\"hl-bad\">No</span>&nbsp;(2&nbsp;≤&nbsp;3)", "2 down", "2 down", "Lowest latency, for data where stale reads are acceptable (Cassandra ONE for both)"],
           ],
         },
         {
           type: "text",
           html: `<h3>What real systems add</h3>
 <ul>
-<li><strong>Cheaper reads.</strong> Implementations refine "ask all n". Cassandra sends writes to every replica, but for a read the coordinator asks one replica for the full value and only as many others as the consistency level needs for a digest (a hash), and it can speculatively retry on another replica if one is slow.</li>
-<li><strong>n is per key, not per cluster.</strong> A cluster may have hundreds of nodes while each key lives on just n of them, chosen by the partitioning scheme of Chapter 6 (in Dynamo, the key's preference list on a consistent-hashing ring). Quorum sizes w and r are counted among a key's n replicas, not the cluster's nodes. Cassandra's QUORUM level is a majority of those n, but in general w and r only need w + r &gt; n (Aurora uses w = 4, r = 3 of n = 6).</li>
-<li><strong>Several datacenters.</strong> Cassandra counts replicas in every datacenter toward n and sends each write to all of them, but a client usually waits only for a quorum inside its own datacenter (<code>LOCAL_QUORUM</code>), keeping cross-datacenter latency off the request path. Riak instead keeps client traffic within one datacenter and replicates between datacenters asynchronously in the background, much like multi-leader.</li>
-<li><strong>Deletes leave tombstones.</strong> A delete is written as a marker, a <strong>tombstone</strong>, rather than by erasing data. If a replica misses the delete and is not repaired before the tombstones are purged, the deleted value comes back from that replica. In Cassandra, repair must run within <code>gc_grace_seconds</code> (10 days by default) for exactly this reason.</li>
+<li><strong>Cheaper reads.</strong> Implementations refine "ask all n". Cassandra sends writes to every replica. For a read, the coordinator asks one replica for the full value. It asks only as many other replicas as the consistency level needs, and these send just a digest (a hash). It can also speculatively retry on another replica if one is slow.</li>
+<li><strong>n is per key, not per cluster.</strong> A cluster may have hundreds of nodes, but each key lives on just n of them. The partitioning scheme of Chapter 6 chooses which ones (in Dynamo, the key's preference list on a consistent-hashing ring). Quorum sizes w and r are counted among a key's n replicas, not the cluster's nodes. Cassandra's QUORUM level is a majority of those n. In general, though, w and r only need w + r &gt; n (Aurora uses w = 4, r = 3 of n = 6).</li>
+<li><strong>Several datacenters.</strong> Cassandra counts replicas in every datacenter toward n and sends each write to all of them. But a client usually waits only for a quorum inside its own datacenter (<code>LOCAL_QUORUM</code>), which keeps cross-datacenter latency off the request path. Riak instead keeps client traffic within one datacenter and replicates between datacenters asynchronously in the background, much like multi-leader.</li>
+<li><strong>Deletes leave tombstones.</strong> A delete is written as a marker, a <strong>tombstone</strong>, rather than by erasing data. Suppose a replica misses the delete and is not repaired before the tombstones are purged. Then the deleted value comes back from that replica. In Cassandra, repair must run within <code>gc_grace_seconds</code> (10 days by default) for exactly this reason.</li>
 </ul>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "Amazon Dynamo", year: "2007", tag: "SOSP paper", html: "Dynamo replicated each key on N nodes of a consistent-hashing ring and combined sloppy quorums, hinted handoff, Merkle-tree anti-entropy and vector clocks. The paper names (N, R, W) = (3, 2, 2) as a common configuration, and the design follows from the shopping cart's need to accept writes at all times." },
+            { org: "Amazon Dynamo", year: "2007", tag: "SOSP paper", html: "Dynamo replicated each key on N nodes of a consistent-hashing ring. It combined sloppy quorums, hinted handoff, Merkle-tree anti-entropy and vector clocks. The paper names (N, R, W) = (3, 2, 2) as a common configuration. The design follows from the shopping cart's need to accept writes at all times." },
             { org: "Apache Cassandra", tag: "Per-request levels", html: "Each request picks a consistency level such as ONE, QUORUM, LOCAL_QUORUM, EACH_QUORUM, ALL or ANY. Disagreeing replicas are fixed by read repair during reads and by <code>nodetool repair</code>, which compares Merkle trees between replicas." },
-            { org: "Amazon DynamoDB", year: "2022", tag: "Not Dynamo-style", html: "DynamoDB's USENIX ATC paper describes each partition's replicas forming a group that uses Multi-Paxos to elect a leader, which serves all writes and strongly consistent reads: single-leader replication per partition, unlike the 2007 Dynamo design." },
-            { org: "Cassandra tombstones", tag: "Zombie data", html: "Deleted data is marked with tombstones that are kept for <code>gc_grace_seconds</code>, 864,000 seconds (10 days) by default. A replica that missed the delete and is not repaired within that window can bring the deleted data back." },
+            { org: "Amazon DynamoDB", year: "2022", tag: "Not Dynamo-style", html: "DynamoDB's USENIX ATC paper describes each partition's replicas forming a group that uses Multi-Paxos to elect a leader. That leader serves all writes and strongly consistent reads. So DynamoDB is single-leader replication per partition, unlike the 2007 Dynamo design." },
+            { org: "Cassandra tombstones", tag: "Zombie data", html: "Deleted data is marked with tombstones that are kept for <code>gc_grace_seconds</code>, which is 864,000 seconds (10 days) by default. A replica that missed the delete and is not repaired within that window can bring the deleted data back." },
           ],
         },
         {
           type: "callout",
           tone: "modern",
           title: "Dynamo the paper vs DynamoDB the product",
-          html: `<p>Amazon DynamoDB (launched in 2012) shares a name and some history with Dynamo but not its replication model: its 2022 paper describes a Multi-Paxos-elected leader per partition, with replicas spread across availability zones. Amazon Aurora uses quorums too, but underneath a single-writer database: its storage layer keeps six copies of the data across three availability zones and treats a write as durable once four of the six have it. Cassandra has evolved as well; version 4.0 removed the probabilistic background read repair options (<code>read_repair_chance</code> and <code>dclocal_read_repair_chance</code>).</p>`,
+          html: `<p>Amazon DynamoDB (launched in 2012) shares a name and some history with Dynamo, but not its replication model. Its 2022 paper describes a Multi-Paxos-elected leader per partition, with replicas spread across availability zones.</p>
+<p>Amazon Aurora uses quorums too, but underneath a single-writer database. Its storage layer keeps six copies of the data across three availability zones. It treats a write as durable once four of the six have it.</p>
+<p>Cassandra has evolved as well. Version 4.0 removed the probabilistic background read repair options (<code>read_repair_chance</code> and <code>dclocal_read_repair_chance</code>).</p>`,
         },
         {
           type: "tradeoffs",
           prosLabel: "Leaderless strengths",
           consLabel: "Leaderless costs",
           pros: [
-            "No failover: a down replica is just a missing reply, so writes keep flowing while w replicas answer.",
+            "No failover. A down replica is just a missing reply, so writes keep flowing while w replicas answer.",
             "Tail latency is hidden: waiting for the fastest w or r of n replicas tolerates a slow node.",
             "Tunable per request: trade freshness for latency query by query (ONE, QUORUM, ALL).",
             "Multi-datacenter friendly: local quorums keep cross-region latency off the request path.",
           ],
           cons: [
-            "Concurrent writes to the same key are normal, so you need a conflict rule (often lossy last write wins) or siblings the application merges.",
+            "Concurrent writes to the same key are normal, so you need a conflict rule (often lossy last write wins) or sibling versions that the application merges.",
             "Stale reads are still possible with w + r &gt; n (next section), and read-your-writes or monotonic reads are not guaranteed.",
-            "Repair is your job: read repair misses cold data, anti-entropy must actually run, and tombstones must be repaired before they are purged.",
+            "Repair is your job. Read repair misses data that is rarely read, anti-entropy must actually run, and tombstones must be repaired before they are purged.",
             "Every request touches several replicas, so each read and write costs more network and disk work than reading from a single follower.",
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design a key-value store that stays writable during failures" is a classic prompt for this material. A strong answer states the quorum condition and why it works (two subsets of sizes w and r drawn from n replicas must intersect when w + r &gt; n), does the failure arithmetic out loud (n = 3, w = r = 2 tolerates one failure for both reads and writes), and names the machinery that keeps replicas converging: read repair for hot keys, Merkle-tree anti-entropy for cold ones, tombstones for deletes.</p>
-<p>Then volunteer the caveat before the interviewer asks: quorums make stale reads unlikely, not impossible, and they do not give linearizability. A common slip is "a quorum is a majority of the cluster"; w and r are counted among the key's n replicas, and they need not be majorities, only satisfy w + r &gt; n.</p>`,
+          html: `<p>"Design a key-value store that stays writable during failures" is a classic prompt for this material. Interviewers want to see that you understand the quorum rule and its limits. A good answer goes like this. State the quorum condition and why it works: two groups of sizes w and r, drawn from n replicas, must share a member when w + r &gt; n. Do the failure arithmetic out loud: n = 3, w = r = 2 tolerates one failure for both reads and writes. Then name the machinery that keeps replicas converging. That is read repair for hot keys, Merkle-tree anti-entropy for cold ones, and tombstones for deletes.</p>
+<p>Quorums make stale reads unlikely, not impossible. They don't give linearizability: a read can still miss a write that already completed. And don't call a quorum a majority of the cluster. Count w and r among the key's n replicas. Neither has to be a majority as long as w + r &gt; n.</p>`,
         },
         {
           type: "quiz",
@@ -371,7 +406,7 @@ DDIA.registerDeepDive("ch5", {
             "w = 5, r = 1",
           ],
           answer: 0,
-          explain: "Tolerating 2 failures means w ≤ 3 and r ≤ 3; overlap needs w + r &gt; 5. Only w = r = 3 satisfies both. (4, 2) is the tempting one: it overlaps (6 &gt; 5) and reads survive three failures, but writes need 4 live replicas, so two failures block them. (2, 3) tolerates the failures but 2 + 3 = 5 does not overlap, and (5, 1) cannot write with even one replica down.",
+          explain: "With 2 replicas down, both w and r must be at most 3. Only w = r = 3 also satisfies w + r &gt; 5. The pair (4, 2) overlaps because 6 &gt; 5. Reads survive three failures, but writes need 4 live replicas, so two failures block them. With (2, 3), both operations survive two failures, but 2 + 3 = 5 leaves room for the groups to miss each other. With (5, 1), even one failure blocks writes.",
         },
       ],
     },
@@ -383,40 +418,48 @@ DDIA.registerDeepDive("ch5", {
       concepts: ["limits-of-quorum-consistency", "sloppy-quorum-hinted-handoff"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Even if you ask several copies for the latest saved value, you can still get an old one. If you can't reach the machines that normally store the data, either reject the change or save it elsewhere and risk more out-of-date answers.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>A team configures n = 3, w = 2, r = 2, reads that w + r &gt; n means "reads see the latest write", and starts treating the store as strongly consistent: a balance check here, a uniqueness check there. Then ordinary events quietly break the arithmetic: a network partition, a disk that fills up, a replica rebuilt from an old copy, two clients writing the same key at once.</p>
+          html: `<p>A team configures n = 3, w = 2, r = 2. They read that w + r &gt; n means "reads see the latest write". So they start treating the store as strongly consistent, with a balance check here and a uniqueness check there. Then ordinary events quietly break the arithmetic. A network partition does it. So does a disk that fills up, a replica rebuilt from an old copy, or two clients writing the same key at once.</p>
 <p>Partitions cause a second, opposite problem. A strict quorum makes writes fail even though plenty of machines are alive, just not the particular n machines that hold this key.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Quorums tune the <strong>probability</strong> of reading stale data; they do not guarantee freshness. Several everyday events break the overlap argument, and <strong>sloppy quorums</strong> deliberately give it up in exchange for accepting writes during a partition.</p>`,
+          html: `<p>Quorums tune the <strong>probability</strong> of reading stale data. They do not guarantee freshness. Several everyday events break the overlap argument. <strong>Sloppy quorums</strong> deliberately give the overlap up, in exchange for accepting writes during a partition.</p>`,
         },
         {
           type: "steps",
           title: "Six ways to read stale data even though w + r > n",
           items: [
-            "<strong>Sloppy quorum.</strong> The w acknowledgements came from stand-in nodes outside the key's home replicas, so the write set and the read set no longer have to intersect (explained below).",
-            "<strong>Concurrent writes.</strong> Two clients write the same key at once and it is unclear which came first. Merging is the only safe answer; if the database picks a winner by timestamp (last write wins), one write is lost, and clock skew can even let an older write beat a newer one (Chapter 8).",
-            "<strong>A write concurrent with a read.</strong> While a write is still reaching the replicas, a read may hear from some that have it and some that don't, so it can return either the old or the new value.",
-            "<strong>A write that partly failed.</strong> It succeeded on one replica but failed on others (say, a full disk), so fewer than w acknowledged and the client got an error. The replica that stored it does not roll it back, so later reads may or may not return a write that officially failed.",
+            "<strong>Sloppy quorum.</strong> The w acknowledgements came from stand-in nodes outside the key's home replicas. The write set and the read set then no longer have to intersect (explained below).",
+            "<strong>Concurrent writes.</strong> Two clients write the same key at once, and it is unclear which came first. Merging is the only safe answer. If the database picks a winner by timestamp (last write wins), one write is lost. Clock skew can even let an older write beat a newer one (Chapter 8).",
+            "<strong>A write concurrent with a read.</strong> While a write is still reaching the replicas, a read may hear from some that have it and some that don't. It can return either the old or the new value.",
+            "<strong>A write that partly failed.</strong> It succeeded on one replica but failed on others (say, a full disk). Fewer than w acknowledged, so the client got an error. The replica that stored it does not roll it back, so later reads may or may not return a write that officially failed.",
             "<strong>A replica restored from an old copy.</strong> A node holding the new value fails and is rebuilt from a replica holding the old one. The number of replicas with the new value can drop below w, and the overlap is gone.",
-            "<strong>Unlucky timing.</strong> Even with every node healthy, some interleavings let one reader see a new value and a later reader see the old one; Chapter 9 dissects this under linearizability and quorums.",
+            "<strong>Unlucky timing.</strong> Even with every node healthy, some interleavings let one reader see a new value and a later reader see the old one. Chapter 9 dissects this under linearizability and quorums.",
           ],
         },
         {
           type: "text",
-          html: `<p>None of these are exotic. Partial failures and replica rebuilds happen in every large cluster, and popular keys are written concurrently all the time. So treat Dynamo-style databases as tools for data that can live with eventual consistency: w and r adjust how likely a stale read is, not whether one can happen. In particular, don't expect the guarantees from the section on replication lag (reading your own writes, monotonic reads, consistent prefix reads); anything stronger needs transactions or consensus.</p>
-<p>That also means choosing w + r ≤ n is not reckless. Stale reads become more likely, but latency drops and availability rises, which is a fine trade for data where a slightly old value does no harm.</p>
-<p>Even the strongest knobs stop short of linearizability. Cassandra repairs disagreeing replicas synchronously during QUORUM reads, yet with concurrent writes resolved by last write wins its reads are still not linearizable. For an atomic compare-and-set, Cassandra offers lightweight transactions, built on Paxos (Chapter 9).</p>
+          html: `<p>None of these are exotic. Partial failures and replica rebuilds happen in every large cluster, and popular keys are written concurrently all the time. So treat Dynamo-style databases as tools for data that can live with eventual consistency. The values of w and r adjust how likely a stale read is, not whether one can happen. In particular, don't expect the guarantees from the section on replication lag (reading your own writes, monotonic reads, consistent prefix reads). Anything stronger needs transactions or consensus.</p>
+<p>That also means choosing w + r ≤ n is not reckless. Stale reads become more likely, but latency drops and availability rises. That is a fine trade for data where a slightly old value does no harm.</p>
+<p>Even the strongest quorum settings stop short of linearizability. Operations must behave as if they ran one at a time on one copy, in real-time order if they don't overlap. Cassandra repairs disagreeing replicas synchronously during QUORUM reads. Yet with concurrent writes resolved by last write wins, its reads are still not linearizable. For an atomic compare-and-set, Cassandra uses lightweight transactions built on Paxos (Chapter 9). The operation changes a value only if it still matches the value you expect.</p>
 <h3>How stale is "eventually"?</h3>
-<p>Operators need to know how far behind replicas are. With a leader this is simple subtraction: the leader's position in the replication log minus the follower's. A leaderless system has no single write order, so there is no position to subtract, and if it relies on read repair alone there is no bound at all on how old a rarely read value can get. Research has started to put numbers on it: Probabilistically Bounded Staleness (Bailis et al., VLDB 2012) predicts the fraction of stale reads from n, w, r and measured latency distributions. "Eventual" is an operational property, and it deserves to be measured like one.</p>
+<p>Operators need to know how far behind replicas are. With a leader this is simple subtraction: the leader's position in the replication log minus the follower's. A leaderless system has no single write order, so there is no position to subtract. If it relies on read repair alone, there is no bound at all on how old a rarely read value can get.</p>
+<p>Research has started to put numbers on it. Probabilistically Bounded Staleness (Bailis et al., VLDB 2012) predicts the fraction of stale reads from n, w, r and measured latency distributions. "Eventual" is an operational property, and it deserves to be measured like one.</p>
 <h3>Sloppy quorums: accept the write somewhere</h3>
-<p>Now the second problem. In a large cluster a network interruption can cut a client off from a key's n home nodes while plenty of other nodes stay reachable. The database must choose: return errors for every request that cannot reach w or r home nodes, or accept writes anyway on reachable nodes that are not among the key's home nodes. The second option is a <strong>sloppy quorum</strong>. It still insists on w and r responses, but they may come from any reachable nodes, not just the home ones.</p>`,
+<p>Now the second problem. In a large cluster, a network interruption can cut a client off from a key's n home nodes while plenty of other nodes stay reachable. The database must choose. It can return errors for every request that cannot reach w or r home nodes. Or it can accept writes anyway, on reachable nodes that are not among the key's home nodes.</p>
+<p>The second option is a <strong>sloppy quorum</strong>. It still insists on w and r responses, but they may come from any reachable nodes, not just the home ones.</p>`,
         },
         {
           type: "analogy",
           title: "Analogy: a parcel and a flooded street",
-          html: `<p>A flood closes your street, so the courier can't reach your door. Instead of taking the parcel back to the depot, they leave it with a neighbor on the dry side with a note: "for number 12". The parcel is safe; it just isn't where you would look for it. When the water recedes, the neighbor carries it over. If you check your own doorstep before then, you find nothing.</p>`,
+          html: `<p>A flood closes your street, so the courier can't reach your door. Instead of taking the parcel back to the depot, they leave it with a neighbor on the dry side, with a note: "for number 12". The parcel is safe. It just isn't where you would look for it. When the water recedes, the neighbor carries it over. If you check your own doorstep before then, you find nothing.</p>`,
         },
         {
           type: "diagram",
@@ -428,21 +471,22 @@ DDIA.registerDeepDive("ch5", {
           type: "callout",
           tone: "tip",
           title: "See it in the quorum sandbox",
-          html: `<p>Scroll back to the quorum sandbox in the previous section, turn on <strong>Sloppy quorum</strong>, tap R2 and R3 to take them down and press <strong>Write</strong>: fallback nodes accept the write with hints. Once it is acknowledged, bring R2 and R3 back and <strong>Read</strong> straight away in Worst case mode. The read is stale although w + r &gt; n, and it turns fresh only after the handoff packets land.</p>`,
+          html: `<p>Scroll back to the quorum sandbox in the previous section. Turn on <strong>Sloppy quorum</strong>, tap R2 and R3 to take them down, and press <strong>Write</strong>. Fallback nodes accept the write with hints. Once it is acknowledged, bring R2 and R3 back and press <strong>Read</strong> straight away in Worst case mode. The read is stale although w + r &gt; n. It turns fresh only after the handoff packets land.</p>`,
         },
         {
           type: "text",
-          html: `<p>The writes accepted by stand-in nodes are not forgotten. Each carries a hint naming the home node it was meant for, and once the interruption is over the stand-in forwards it there: <strong>hinted handoff</strong>. Until then the overlap argument has nothing to stand on, because the w acknowledgements and the r answers may come from different machines. A sloppy quorum is therefore an assurance of <strong>durability</strong> (the write is stored on w nodes somewhere), not of fresh reads. Calling it a quorum is generous: in the traditional sense, it isn't one.</p>
-<p>Sloppy quorums are optional in all common Dynamo implementations. According to the book, Riak enables them by default, while Cassandra and Voldemort disable them by default. Cassandra still uses hints, but not the Dynamo way: its coordinator stores hints for replicas that are down (for up to <code>max_hint_window</code>, three hours by default), and those hints do not count toward the consistency level. The one exception is consistency level ANY, under which a write can be acknowledged when nothing but a hint has been stored.</p>
-<p>These failure modes are not theoretical. Kyle Kingsbury's 2013 Jepsen tests partitioned Dynamo-style clusters while clients kept writing, and found that configurations resolving conflicts by last write wins silently discarded acknowledged writes, while Riak set up to keep siblings and merge them with CRDTs preserved them.</p>`,
+          html: `<p>The writes accepted by stand-in nodes are not forgotten. Each carries a hint naming the home node it was meant for. Once the interruption is over, the stand-in forwards the write there. This is <strong>hinted handoff</strong>.</p>
+<p>Until then, the overlap argument has nothing to stand on, because the w acknowledgements and the r answers may come from different machines. A sloppy quorum is therefore an assurance of <strong>durability</strong> (the write is stored on w nodes somewhere), not of fresh reads. Calling it a quorum is generous. In the traditional sense, it isn't one.</p>
+<p>Sloppy quorums are optional in all common Dynamo implementations. According to the book, Riak enables them by default, while Cassandra and Voldemort disable them by default. Cassandra still uses hints, but not the Dynamo way. Its coordinator stores hints for replicas that are down, for up to <code>max_hint_window</code> (three hours by default). Those hints do not count toward the consistency level. The one exception is consistency level ANY, under which a write can be acknowledged when nothing but a hint has been stored.</p>
+<p>These failure modes are not theoretical. In 2013, Kyle Kingsbury's Jepsen tests partitioned Dynamo-style clusters while clients kept writing. Configurations that resolved conflicts by last write wins silently discarded acknowledged writes. Riak, set up to keep siblings (several conflicting versions side by side) and merge them with CRDTs, preserved them.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "Amazon Dynamo", year: "2007", tag: "Sloppy quorum", html: "The paper describes sloppy quorums: reads and writes go to the first N healthy nodes on a key's preference list, and a replica written to a substitute node carries a hint naming the intended node. The substitute delivers it when that node recovers: hinted handoff." },
-            { org: "Apache Cassandra", tag: "Hints", html: "Hints for an unavailable replica are kept for up to <code>max_hint_window</code> (3 hours by default); after that a full repair is needed. Hints do not count toward consistency levels such as ONE or QUORUM; only ANY accepts a write that exists merely as a hint." },
-            { org: "PBS (Bailis et al.)", year: "2012", tag: "VLDB paper", html: "'Probabilistically Bounded Staleness for Practical Partial Quorums' modeled and measured how stale Dynamo-style reads are for given n, r, w and latency distributions, finding that partial quorums often return consistent data within a short time after a write. 'Eventual' can be quantified." },
-            { org: "Jepsen", year: "2013", tag: "Testing", html: "Kyle Kingsbury's analyses of Riak and Cassandra showed last-write-wins conflict resolution silently discarding acknowledged writes during network partitions, while Riak configured with siblings and CRDTs preserved them." },
+            { org: "Amazon Dynamo", year: "2007", tag: "Sloppy quorum", html: "The paper describes sloppy quorums. Reads and writes go to the first N healthy nodes on a key's preference list. A write that lands on a substitute node carries a hint naming the intended node. The substitute delivers it when that node recovers, which is hinted handoff." },
+            { org: "Apache Cassandra", tag: "Hints", html: "Hints for an unavailable replica are kept for up to <code>max_hint_window</code> (3 hours by default). After that, a full repair is needed. Hints do not count toward consistency levels such as ONE or QUORUM. Only ANY accepts a write that exists merely as a hint." },
+            { org: "PBS (Bailis et al.)", year: "2012", tag: "VLDB paper", html: "'Probabilistically Bounded Staleness for Practical Partial Quorums' modeled and measured how stale Dynamo-style reads are for given n, r, w and latency distributions. It found that partial quorums often return consistent data within a short time after a write. 'Eventual' can be quantified." },
+            { org: "Jepsen", year: "2013", tag: "Testing", html: "Kyle Kingsbury's analyses of Riak and Cassandra showed last-write-wins conflict resolution silently discarding acknowledged writes during network partitions. Riak configured with siblings and CRDTs preserved them." },
           ],
         },
         {
@@ -456,7 +500,7 @@ DDIA.registerDeepDive("ch5", {
             "Hinted handoff moves the data home automatically once the network heals.",
           ],
           cons: [
-            "No overlap guarantee: reads can be stale despite w + r &gt; n until handoff completes.",
+            "No overlap guarantee. Reads can be stale despite w + r &gt; n until handoff completes.",
             "If a stand-in fails before handing off, or its hints expire, the home replica stays stale until anti-entropy repairs it.",
             "Harder to reason about: 'how many replicas acknowledged' no longer tells you where the data is.",
           ],
@@ -464,20 +508,20 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Is Cassandra with QUORUM reads and writes strongly consistent?" is a favorite trap. A strong answer says no and explains why: the overlap argument fails under concurrent writes resolved by last write wins, writes that failed on some replicas but persisted on others, replicas rebuilt from stale copies, and races between a read and an in-flight write. Quorums lower the probability of stale reads; they don't provide linearizability. For an atomic compare-and-set you would use Cassandra's Paxos-based lightweight transactions, or a consensus-based store.</p>
-<p>If sloppy quorums come up, the sentence to land is that they trade the overlap guarantee for write availability: the data is durable on w nodes, but not necessarily on the nodes a read will ask.</p>`,
+          html: `<p>"Is Cassandra with QUORUM reads and writes strongly consistent?" is a favorite trap. A good answer says no, then explains why. Overlap doesn't ensure freshness. If the store uses last write wins, concurrent writes can hide a newer value. A write that fails on some replicas may persist on others, and a restored replica can come back with old data. A read can also race with a write that's still in flight. Quorums lower the probability of stale reads, but they don't provide linearizability. For an atomic compare-and-set, you would use Cassandra's Paxos-based lightweight transactions, or a consensus-based store.</p>
+<p>If sloppy quorums come up, land this sentence: they trade the overlap guarantee for write availability. The data is durable on w nodes, but not necessarily on the nodes a read will ask.</p>`,
         },
         {
           type: "quiz",
           q: "n = 3, w = 2, r = 2 with sloppy quorums. During a partition your write is acknowledged by A (a home node) and X (a fallback). The partition heals, and before hinted handoff runs, a read is answered by home nodes B and C. What happens?",
           options: [
             "The read sees the write, because w + r &gt; n guarantees overlap",
-            "The read can return stale data: the overlap argument only holds among home nodes, and the write is on A and X, neither of which answered",
+            "The read can return stale data. The overlap argument only holds among home nodes, and the write is on A and X, neither of which answered",
             "The read fails, because sloppy quorums block reads until handoff completes",
             "The read triggers hinted handoff and waits for it to finish",
           ],
           answer: 1,
-          explain: "Option A is the tempting one, but the w + r &gt; n proof assumes both groups are drawn from the same n home nodes. Here the write group {A, X} includes a fallback, and the read group {B, C} does not intersect it. That is why a sloppy quorum assures durability (the write is on two machines), not fresh reads. Reads don't wait for handoff; they simply return what B and C have.",
+          explain: "Option A is the tempting one, but the w + r &gt; n proof assumes both groups are drawn from the same n home nodes. Here the write group {A, X} includes a fallback, and the read group {B, C} does not intersect it. That is why a sloppy quorum assures durability (the write is on two machines), not fresh reads. Reads don't wait for handoff. They simply return what B and C have.",
         },
       ],
     },
@@ -489,48 +533,54 @@ DDIA.registerDeepDive("ch5", {
       concepts: ["last-write-wins", "happens-before", "concurrent-writes-version-vectors", "siblings", "crdts", "tombstones"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Two people can change the same item without seeing each other's edits, and a clock can't tell you what either one saw. Let each edit replace only the versions its author saw, and keep unseen edits until you can combine them.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Two clients, A and B, write key X at the same moment in a three-replica leaderless store. Network delays mean the replicas see the writes in different orders: node 1 gets A while B's message to it is lost, node 2 gets A then B, node 3 gets B then A. If each replica simply overwrites the value whenever a write arrives, nodes 1 and 3 settle on A, node 2 on B, and they never agree.</p>
-<p>The intuitive fix is "keep the latest by timestamp". It has two flaws: for truly concurrent writes "latest" is meaningless, and keeping one silently discards the other, although both clients were told their write succeeded. Read repair and hinted handoff deliver writes in arbitrary orders too, so this is everyday behavior, not a corner case.</p>`,
+          html: `<p>Two clients, A and B, write key X at the same moment in a three-replica leaderless store. Network delays mean the replicas see the writes in different orders. Node 1 gets A, and B's message to it is lost. Node 2 gets A then B. Node 3 gets B then A. If each replica simply overwrites the value whenever a write arrives, nodes 1 and 3 settle on A, node 2 on B, and they never agree.</p>
+<p>The intuitive fix is "keep the latest by timestamp". It has two flaws. For truly concurrent writes, "latest" is meaningless. And keeping one silently discards the other, although both clients were told their write succeeded. Read repair and hinted handoff deliver writes in arbitrary orders too, so this is everyday behavior, not a corner case.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Decide by <strong>causality</strong>, not by clock. If write B knew about write A, B may replace A; if neither knew about the other, they are <strong>concurrent</strong> and both must be kept as siblings until something merges them. Per-key version numbers (and, across replicas, <strong>version vectors</strong>) make that decision mechanical, and CRDTs make the merge automatic.</p>`,
+          html: `<p>Decide by <strong>causality</strong>, not by clock. If write B knew about write A, B may replace A. If neither knew about the other, they are <strong>concurrent</strong>, and both must be kept side by side as siblings until something merges them. Per-key version numbers (and, across replicas, <strong>version vectors</strong>) make that decision mechanical, and CRDTs make the merge automatic.</p>`,
         },
         {
           type: "diagram",
           title: "The same two writes, three different arrival orders",
           svg: `<style>.dd-diagram-body svg.ch5d2-n{display:none}@media (max-width:600px){.dd-diagram-body svg.ch5d2-w{display:none}.dd-diagram-body svg.ch5d2-n{display:block}}</style><svg class="ch5d2-w" viewBox="0 0 640 250" role="img" aria-label="Two clients write key X concurrently; three nodes receive the writes in different orders and end with different values"><defs><marker id="d2-arr-w-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-c6)"/></marker><marker id="d2-arr-w-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-c5)"/></marker></defs><text x="8" y="36.5" font-size="13" font-weight="700" style="fill: var(--viz-c6)">Client A</text><line x1="82" y1="32" x2="500" y2="32" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="84.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 1</text><line x1="82" y1="80" x2="500" y2="80" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="128.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 2</text><line x1="82" y1="124" x2="500" y2="124" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="172.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 3</text><line x1="82" y1="168" x2="500" y2="168" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="218.5" font-size="13" font-weight="700" style="fill: var(--viz-c5)">Client B</text><line x1="82" y1="214" x2="500" y2="214" style="stroke: var(--viz-line)" stroke-width="1.5"/><line x1="104.2" y1="32" x2="141" y2="80" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-w-a)"/><line x1="104.2" y1="32" x2="230.7" y2="124" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-w-a)"/><line x1="104.2" y1="32" x2="442.9" y2="168" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-w-a)"/><line x1="181.8" y1="214" x2="230.7" y2="168" style="stroke: var(--viz-c5)" stroke-width="2" marker-end="url(#d2-arr-w-b)"/><line x1="181.8" y1="214" x2="345" y2="124" style="stroke: var(--viz-c5)" stroke-width="2" marker-end="url(#d2-arr-w-b)"/><line x1="181.8" y1="214" x2="222.2" y2="140.3" style="stroke: var(--viz-c5)" stroke-width="2" stroke-dasharray="5 4"/><line x1="216.2" y1="134.3" x2="228.2" y2="146.3" style="stroke: var(--viz-bad)" stroke-width="2.5"/><line x1="216.2" y1="146.3" x2="228.2" y2="134.3" style="stroke: var(--viz-bad)" stroke-width="2.5"/><text x="213.2" y="144.3" font-size="12" text-anchor="end" font-weight="700" class="viz-halo" style="fill: var(--viz-bad)">lost</text><circle cx="145" cy="80" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="137" y="97" font-size="12" text-anchor="end" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><circle cx="234.8" cy="124" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="241.8" y="117" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><circle cx="349" cy="124" r="5" style="fill: var(--viz-c5); stroke: var(--viz-c5)" stroke-width="1"/><text x="356" y="117" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c5)">B</text><circle cx="234.8" cy="168" r="5" style="fill: var(--viz-c5); stroke: var(--viz-c5)" stroke-width="1"/><text x="241.8" y="161" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c5)">B</text><circle cx="447" cy="168" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="454" y="161" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><text x="104.2" y="22" font-size="12" font-weight="700" style="fill: var(--viz-c6)">set X = A</text><text x="181.8" y="233" font-size="12" font-weight="700" style="fill: var(--viz-c5)">set X = B</text><rect x="520" y="58" width="112" height="132" rx="10" style="fill: var(--viz-bad-soft); stroke: var(--viz-bad)" stroke-width="1.5"/><text x="576" y="50" font-size="12" text-anchor="middle" font-weight="700" style="fill: var(--viz-muted)">overwrite on arrival</text><text x="576" y="85" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = A</text><text x="576" y="129" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = B</text><text x="576" y="173" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = A</text><text x="576" y="208" font-size="12" text-anchor="middle" font-weight="700" style="fill: var(--viz-bad)">never converge</text></svg><svg class="ch5d2-n" viewBox="0 0 360 280" role="img" aria-label="Two clients write key X concurrently; three nodes receive the writes in different orders and end with different values"><defs><marker id="d2-arr-n-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-c6)"/></marker><marker id="d2-arr-n-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-c5)"/></marker></defs><text x="8" y="38.5" font-size="13" font-weight="700" style="fill: var(--viz-c6)">Client A</text><line x1="70" y1="34" x2="262" y2="34" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="94.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 1</text><line x1="70" y1="90" x2="262" y2="90" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="142.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 2</text><line x1="70" y1="138" x2="262" y2="138" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="190.5" font-size="13" font-weight="700" style="fill: var(--viz-c2)">Node 3</text><line x1="70" y1="186" x2="262" y2="186" style="stroke: var(--viz-line)" stroke-width="1.5"/><text x="8" y="244.5" font-size="13" font-weight="700" style="fill: var(--viz-c5)">Client B</text><line x1="70" y1="240" x2="262" y2="240" style="stroke: var(--viz-line)" stroke-width="1.5"/><line x1="81.6" y1="34" x2="98.3" y2="90" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-n-a)"/><line x1="81.6" y1="34" x2="139.2" y2="138" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-n-a)"/><line x1="81.6" y1="34" x2="236" y2="186" style="stroke: var(--viz-c6)" stroke-width="2" marker-end="url(#d2-arr-n-a)"/><line x1="116.9" y1="240" x2="165.3" y2="186" style="stroke: var(--viz-c5)" stroke-width="2" marker-end="url(#d2-arr-n-b)"/><line x1="116.9" y1="240" x2="191.3" y2="138" style="stroke: var(--viz-c5)" stroke-width="2" marker-end="url(#d2-arr-n-b)"/><line x1="116.9" y1="240" x2="120" y2="157.5" style="stroke: var(--viz-c5)" stroke-width="2" stroke-dasharray="5 4"/><line x1="114" y1="151.5" x2="126" y2="163.5" style="stroke: var(--viz-bad)" stroke-width="2.5"/><line x1="114" y1="163.5" x2="126" y2="151.5" style="stroke: var(--viz-bad)" stroke-width="2.5"/><text x="111" y="161.5" font-size="12" text-anchor="end" font-weight="700" class="viz-halo" style="fill: var(--viz-bad)">lost</text><circle cx="100.2" cy="90" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="92.2" y="107" font-size="12" text-anchor="end" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><circle cx="141.1" cy="138" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="148.1" y="131" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><circle cx="193.2" cy="138" r="5" style="fill: var(--viz-c5); stroke: var(--viz-c5)" stroke-width="1"/><text x="200.2" y="131" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c5)">B</text><circle cx="167.1" cy="186" r="5" style="fill: var(--viz-c5); stroke: var(--viz-c5)" stroke-width="1"/><text x="174.1" y="179" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c5)">B</text><circle cx="237.8" cy="186" r="5" style="fill: var(--viz-c6); stroke: var(--viz-c6)" stroke-width="1"/><text x="244.8" y="179" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-c6)">A</text><text x="81.6" y="24" font-size="12" font-weight="700" style="fill: var(--viz-c6)">set X = A</text><text x="116.9" y="259" font-size="12" font-weight="700" style="fill: var(--viz-c5)">set X = B</text><rect x="272" y="68" width="84" height="140" rx="10" style="fill: var(--viz-bad-soft); stroke: var(--viz-bad)" stroke-width="1.5"/><text x="314" y="60" font-size="12" text-anchor="middle" font-weight="700" style="fill: var(--viz-muted)">final</text><text x="314" y="95" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = A</text><text x="314" y="143" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = B</text><text x="314" y="191" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" style="fill: var(--viz-bad)">X = A</text><text x="314" y="226" font-size="12" text-anchor="middle" font-weight="700" style="fill: var(--viz-bad)">never converge</text></svg>`,
-          caption: "Node 1 never receives B, node 2 applies A then B, node 3 applies B then A. If every node overwrites on arrival they end with A, B and A, and no later message will reconcile them.",
+          caption: "Node 1 never receives B, node 2 applies A then B, node 3 applies B then A. If every node overwrites on arrival, they end with A, B and A, and no later message will reconcile them.",
         },
         {
           type: "text",
           html: `<p>The replicas need a rule that brings them to the same final value whatever the arrival order. Databases differ widely in which rule they use, so avoiding data loss starts with knowing exactly what yours does. The most common rule is also the simplest.</p>
 <h3>Last write wins: convergence by deletion</h3>
-<p>Concurrent writes have no natural order, so <strong>last write wins (LWW)</strong> imposes an arbitrary one: attach a timestamp to every write, call the biggest "latest", and discard the rest. The replicas converge, which is all the rule promises.</p>
-<p>The price is durability. When several clients write the same key concurrently, each may get a success reply (its write really did reach w replicas), yet only one value survives and the others vanish without an error. Because the timestamps come from imperfect clocks, LWW can even drop writes that were not concurrent: a write stamped by a node whose clock runs fast can beat a genuinely later one (Chapter 8).</p>
-<p>Cassandra supports only LWW for regular columns; Riak offers it as an option. It is reasonable where losing a concurrent update is acceptable, as in a cache. Otherwise the only safe way to use an LWW store is to write each key once and never update it: the usual Cassandra advice is a UUID as the key, so every write creates a new key instead of overwriting one.</p>`,
+<p>Concurrent writes have no natural order, so <strong>last write wins (LWW)</strong> imposes an arbitrary one. It attaches a timestamp to every write, calls the biggest one "latest", and discards the rest. The replicas converge, which is all the rule promises.</p>
+<p>The price is durability. Several clients may write the same key concurrently, and each may get a success reply, because its write really did reach w replicas. Yet only one value survives, and the others vanish without an error. The timestamps come from imperfect clocks, so LWW can even drop writes that were not concurrent. A write stamped by a node whose clock runs fast can beat a genuinely later one (Chapter 8).</p>
+<p>Cassandra supports only LWW for regular columns, and Riak offers it as an option. It is reasonable where losing a concurrent update is acceptable, as in a cache. Otherwise the only safe way to use an LWW store is to write each key once and never update it. The usual Cassandra advice is to use a UUID as the key, so every write creates a new key instead of overwriting one.</p>`,
         },
         {
           type: "callout",
           tone: "warning",
           title: "Acknowledged does not mean kept",
-          html: `<p>Under last write wins, "write succeeded" only means the write reached w replicas. If another client wrote the same key concurrently, one of the two acknowledged writes will disappear and neither client is told. If losing an acknowledged write would be a bug in your application, then LWW on a mutable key is a bug.</p>`,
+          html: `<p>Under last write wins, "write succeeded" only means the write reached w replicas. If another client wrote the same key concurrently, one of the two acknowledged writes will disappear, and neither client is told. If losing an acknowledged write would be a bug in your application, then LWW on a mutable key is a bug.</p>`,
         },
         {
           type: "text",
           html: `<h3>Happens-before and concurrency</h3>
-<p>To do better, a database must tell two situations apart. Operation A <strong>happens before</strong> operation B if B knows about A, depends on A, or builds on A in some way, as when a client reads a value and writes a new one computed from it. Two operations are <strong>concurrent</strong> if neither happens before the other: neither knew about the other. So for any two operations, either A happened before B, B happened before A, or they are concurrent.</p>
+<p>To do better, a database must tell two situations apart. Operation A <strong>happens before</strong> operation B if B knows about A, depends on A, or builds on A in some way. An example is a client that reads a value and writes a new one computed from it. Two operations are <strong>concurrent</strong> if neither happens before the other, which means neither knew about the other. So for any two operations, one of three things is true. A happened before B, or B happened before A, or they are concurrent.</p>
 <p>The rule then writes itself. If one happened before the other, the later one may overwrite the earlier. If they are concurrent, there is a conflict to resolve, and nothing may be silently dropped.</p>
-<p>This has nothing to do with whether the writes overlapped in wall-clock time. Two writes an hour apart are concurrent if, because of a partition or an offline device, neither knew about the other when it was made. Operating systems use the word the same way for threads whose steps could interleave in any order; <a href="#/ch9/learn/causality">Chapter 9</a> formalizes it with Lamport timestamps and causal consistency.</p>
+<p>This has nothing to do with whether the writes overlapped in wall-clock time. Two writes an hour apart are concurrent if, because of a partition or an offline device, neither knew about the other when it was made. Operating systems use the word the same way for threads whose steps could interleave in any order. <a href="#/ch9/learn/causality">Chapter 9</a> formalizes it with Lamport timestamps and causal consistency.</p>
 <h3>Capturing happens-before with version numbers</h3>
 <p>Start with a single replica and two clients editing one shopping cart. The server can track causality with nothing more than a counter per key:</p>
 <ol>
 <li>The server keeps a <strong>version number</strong> for each key, increments it on every write, and stores it with the value written.</li>
-<li>A read returns the current version number together with every value that has not been overwritten; there may be several.</li>
+<li>A read returns the current version number together with every value that has not been overwritten. There may be several.</li>
 <li>A client must read a key before writing it. Its write carries the version number from that read, and its new value must merge all the values the read returned.</li>
-<li>On a write carrying version v, the server overwrites every value with version v or below (the client saw and merged them) and keeps values with higher versions, which were written concurrently, after the client's read.</li>
-<li>A write without a version number is concurrent with everything: it overwrites nothing and is simply added.</li>
+<li>On a write carrying version v, the server overwrites every value with version v or below, because the client saw and merged them. It keeps values with higher versions, which were written concurrently, after the client's read.</li>
+<li>A write without a version number is concurrent with everything. It overwrites nothing and is simply added.</li>
 </ol>
 <p>Values kept side by side because they were written concurrently are called <strong>siblings</strong>, Riak's term for them. Play the book's cart story in the sandbox, then change the rule and play it again.</p>`,
         },
@@ -538,138 +588,141 @@ DDIA.registerDeepDive("ch5", {
           type: "viz",
           id: "ch5/concurrent-writes",
           title: "Concurrent writes: LWW, siblings and CRDTs",
-          caption: "Try <strong>Play: the book's cart</strong> in Siblings mode, then switch <strong>Server keeps</strong> to LWW and play it again. Then run <strong>a removal comes back</strong> and <strong>remove vs re-add</strong> under Siblings, Siblings + tombstones and OR-Set CRDT. Notice that LWW loses eggs and ham, plain siblings bring a removed item back, item tombstones wipe out an independent re-add, and only the OR-Set gets both right.",
+          caption: "Try <strong>Play: the book's cart</strong> in Siblings mode, then switch <strong>Server keeps</strong> to LWW and play it again. Then run <strong>a removal comes back</strong> and <strong>remove vs re-add</strong> under Siblings, Siblings + tombstones and OR-Set CRDT. Notice four things. LWW loses eggs and ham. Plain siblings bring a removed item back. Item tombstones wipe out an independent re-add. Only the OR-Set gets both right.",
         },
         {
           type: "steps",
           title: "The book's cart, step by step (one replica, version numbers)",
           items: [
             "Client 1 adds milk. It is the first write to the key, so the server stores [milk] as version 1 and returns it with version 1.",
-            "Client 2 adds eggs without having read the cart, so its write carries no version and may overwrite nothing. The server stores [eggs] as version 2, keeps v1 [milk] beside it as a sibling, and returns both.",
-            "Client 1 adds flour to what it last saw and writes [milk, flour] with version 1. The server replaces v1, which client 1 had seen, with v3 [milk, flour], and keeps v2 [eggs], which client 1 never saw. It returns v2 and v3.",
-            "Client 2 merges the two siblings it received, [milk] and [eggs], adds ham, and writes [eggs, milk, ham] with version 2. v2 is overwritten; v3 [milk, flour] was written after client 2's read, so it stays beside the new v4.",
-            "Client 1 merges [milk, flour] and [eggs] from its last response, adds bacon, and writes [milk, flour, eggs, bacon] with version 3. v3 is overwritten; v4 is concurrent and stays. Final state: siblings v4 and v5, and every item anyone added survives in at least one of them.",
+            "Client 2 adds eggs without having read the cart, so its write carries no version and can overwrite nothing. The server stores [eggs] as version 2 and keeps v1 [milk] beside it as a sibling. It returns both.",
+            "Client 1 adds flour to what it last saw and writes [milk, flour] with version 1. The server replaces v1, which client 1 had seen, with v3 [milk, flour]. It keeps v2 [eggs], which client 1 never saw. It returns v2 and v3.",
+            "Client 2 merges the two siblings it received, [milk] and [eggs]. It adds ham and writes [eggs, milk, ham] with version 2. That overwrites v2. And v3 [milk, flour] was written after client 2's read, so it stays beside the new v4.",
+            "Client 1 merges [milk, flour] and [eggs] from its last response and adds bacon. It writes [milk, flour, eggs, bacon] with version 3. That overwrites v3, and v4 is concurrent, so it stays. Final state: siblings v4 and v5. Every item anyone added survives in at least one of them.",
           ],
         },
         {
           type: "text",
           html: `<p>The clients never coordinated, yet nothing was lost, because every overwrite removed only values the writer had seen. And no clock was consulted: the version numbers alone told the server which writes knew about which.</p>
 <h3>Merging siblings, and the trouble with removals</h3>
-<p>The work moves to the client, which must merge whatever siblings it reads. For a cart, the union of all items is a reasonable merge; it is what Amazon's cart did. Removals are the hard part: if one sibling lacks milk because someone removed it but another still contains it, a plain union brings the milk back. Dynamo's designers accepted that a deleted item occasionally reappears in a customer's cart.</p>
-<p>To make a removal stick, it must leave a marker, a <strong>tombstone</strong>, telling the merge to subtract the item. Yet hand-written merges tend to fail one way or the other: plain union resurrects removed items (the sandbox's second preset), while item-level tombstones let a removal defeat an unrelated concurrent re-add of the same item (the third). An <strong>OR-Set</strong>, one of the CRDTs below, tags every addition so a removal deletes only the additions it saw, and gets both cases right. Merge code is subtle and error-prone, which is exactly why data types that merge themselves are attractive.</p>
+<p>The work moves to the client, which must merge whatever siblings it reads. For a cart, the union of all items is a reasonable merge, and it is what Amazon's cart did. Removals are the hard part. Suppose one sibling lacks milk because someone removed it, but another still contains it. A plain union brings the milk back. Dynamo's designers accepted that a deleted item occasionally reappears in a customer's cart.</p>
+<p>To make a removal stick, it must leave a marker, a <strong>tombstone</strong>, telling the merge to subtract the item. Yet hand-written merges tend to fail one way or the other. Plain union resurrects removed items (the sandbox's second preset). Item-level tombstones let a removal defeat an unrelated concurrent re-add of the same item (the third). An <strong>OR-Set</strong>, one of the CRDTs below, tags every addition so a removal deletes only the additions it saw. It gets both cases right. Merge code is subtle and error-prone, which is exactly why data types that merge themselves are attractive.</p>
 <h3>Many replicas: version vectors</h3>
-<p>With several replicas accepting writes and no leader, one counter per key is not enough. Instead each replica keeps its own version number per key, increments it whenever it processes a write, and tracks the numbers it has seen from every other replica; the collection is a <strong>version vector</strong>. Like the single counter, it goes to the client with every read and must come back with the next write (Riak encodes it as an opaque string it calls the causal context).</p>
-<p>Comparing two vectors answers the happens-before question directly. If one is greater than or equal to the other in every entry, and greater in at least one, it describes a later version that may replace the earlier one. If each is greater somewhere, the versions are concurrent and both are kept as siblings.</p>`,
+<p>With several replicas accepting writes and no leader, one counter per key is not enough. Instead, each replica keeps its own version number per key and increments it whenever it processes a write. It also tracks the numbers it has seen from every other replica. That collection is a <strong>version vector</strong>. Like the single counter, it goes to the client with every read and must come back with the next write. Riak encodes it as an opaque string it calls the causal context.</p>
+<p>Comparing two vectors answers the happens-before question directly. Say one vector is greater than or equal to the other in every entry, and greater in at least one. Then it describes a later version, which may replace the earlier one. If each is greater somewhere, the versions are concurrent, and both are kept as siblings.</p>`,
         },
         {
           type: "diagram",
           title: "Comparing version vectors",
           svg: `<style>.dd-diagram-body svg.ch5d2-n{display:none}@media (max-width:600px){.dd-diagram-body svg.ch5d2-w{display:none}.dd-diagram-body svg.ch5d2-n{display:block}}</style><svg class="ch5d2-w" viewBox="0 0 640 200" role="img" aria-label="Comparing version vectors: A and B are concurrent; C is greater than or equal to both in every entry, so it may replace them"><defs><marker id="d2-vv-w-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-ok)"/></marker><marker id="d2-vv-w-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-bad)"/></marker><marker id="d2-vv-w-bads" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M10,0 L0,5 L10,10 z" style="fill: var(--viz-bad)"/></marker></defs><rect x="16" y="14" width="220" height="60" rx="10" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2)" stroke-width="1.8"/><text x="126" y="36" font-size="13" text-anchor="middle" font-weight="700">Version A</text><text x="126" y="60" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:2 R2:1 R3:0</text><rect x="16" y="124" width="220" height="60" rx="10" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2)" stroke-width="1.8"/><text x="126" y="146" font-size="13" text-anchor="middle" font-weight="700">Version B</text><text x="126" y="170" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:1 R2:2 R3:0</text><rect x="404" y="69" width="220" height="60" rx="10" style="fill: var(--viz-ok-soft); stroke: var(--viz-ok)" stroke-width="1.8"/><text x="514" y="91" font-size="13" text-anchor="middle" font-weight="700">Version C (merged)</text><text x="514" y="115" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:2 R2:2 R3:1</text><line x1="126" y1="80" x2="126" y2="118" style="stroke: var(--viz-bad)" stroke-width="2.2" marker-end="url(#d2-vv-w-bad)" marker-start="url(#d2-vv-w-bads)"/><text x="140" y="96" font-size="12" font-weight="700" class="viz-halo" style="fill: var(--viz-bad)">neither ≥ the other:</text><text x="140" y="112" font-size="12" font-weight="600" class="viz-halo" style="fill: var(--viz-bad)">concurrent, keep both</text><line x1="240" y1="46" x2="398" y2="90" style="stroke: var(--viz-ok)" stroke-width="2.2" marker-end="url(#d2-vv-w-ok)"/><line x1="240" y1="152" x2="398" y2="110" style="stroke: var(--viz-ok)" stroke-width="2.2" marker-end="url(#d2-vv-w-ok)"/><text x="514" y="152" font-size="12" text-anchor="middle" font-weight="700" class="viz-halo" style="fill: var(--viz-ok)">C ≥ A and C ≥ B in every entry:</text><text x="514" y="168" font-size="12" text-anchor="middle" font-weight="600" class="viz-halo" style="fill: var(--viz-ok)">C has seen both, may replace them</text></svg><svg class="ch5d2-n" viewBox="0 0 360 316" role="img" aria-label="Comparing version vectors: A and B are concurrent; C is greater than or equal to both in every entry, so it may replace them"><defs><marker id="d2-vv-n-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-ok)"/></marker><marker id="d2-vv-n-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill: var(--viz-bad)"/></marker><marker id="d2-vv-n-bads" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M10,0 L0,5 L10,10 z" style="fill: var(--viz-bad)"/></marker></defs><rect x="6" y="12" width="150" height="60" rx="10" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2)" stroke-width="1.8"/><text x="81" y="34" font-size="13" text-anchor="middle" font-weight="700">Version A</text><text x="81" y="58" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:2 R2:1 R3:0</text><rect x="204" y="12" width="150" height="60" rx="10" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2)" stroke-width="1.8"/><text x="279" y="34" font-size="13" text-anchor="middle" font-weight="700">Version B</text><text x="279" y="58" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:1 R2:2 R3:0</text><rect x="80" y="194" width="200" height="60" rx="10" style="fill: var(--viz-ok-soft); stroke: var(--viz-ok)" stroke-width="1.8"/><text x="180" y="216" font-size="13" text-anchor="middle" font-weight="700">Version C (merged)</text><text x="180" y="240" font-size="14" text-anchor="middle" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">R1:2 R2:2 R3:1</text><line x1="161" y1="42" x2="199" y2="42" style="stroke: var(--viz-bad)" stroke-width="2.2" marker-end="url(#d2-vv-n-bad)" marker-start="url(#d2-vv-n-bads)"/><text x="180" y="104" font-size="12" text-anchor="middle" font-weight="700" class="viz-halo" style="fill: var(--viz-bad)">neither ≥ the other:</text><text x="180" y="120" font-size="12" text-anchor="middle" font-weight="600" class="viz-halo" style="fill: var(--viz-bad)">concurrent, keep both</text><line x1="70" y1="76" x2="140" y2="188" style="stroke: var(--viz-ok)" stroke-width="2.2" marker-end="url(#d2-vv-n-ok)"/><line x1="290" y1="76" x2="220" y2="188" style="stroke: var(--viz-ok)" stroke-width="2.2" marker-end="url(#d2-vv-n-ok)"/><text x="180" y="280" font-size="12" text-anchor="middle" font-weight="700" class="viz-halo" style="fill: var(--viz-ok)">C ≥ A and C ≥ B in every entry:</text><text x="180" y="298" font-size="12" text-anchor="middle" font-weight="600" class="viz-halo" style="fill: var(--viz-ok)">C has seen both, may replace them</text></svg>`,
-          caption: "A is ahead on R1 and B is ahead on R2, so neither saw the other: they are concurrent siblings. C is at least as large as both in every entry, so whoever wrote C had seen (and merged) A and B, and C may replace them.",
+          caption: "A is ahead on R1 and B is ahead on R2, so neither saw the other. They are concurrent siblings. C is at least as large as both in every entry. So whoever wrote C had seen and merged A and B, and C may replace them.",
         },
         {
           type: "text",
-          html: `<p>A side benefit: because the vector travels with the data, a client can read from one replica and write back through another without confusing the database about what it had seen. Riak 2.0 refined the scheme into <strong>dotted version vectors</strong>, which track causality more precisely and stop the number of siblings from growing without bound when many clients write concurrently.</p>
-<p>Mind the terminology. The Dynamo paper calls its mechanism "vector clocks". Version vectors and vector clocks are closely related but not the same, and for comparing the states of replicas, version vectors are the right structure; <a href="#/ch9/learn/causality">Chapter 9</a> draws the distinction.</p>
+          html: `<p>Because the vector travels with the data, a client can read from one replica and write back through another. The receiving replica can still tell which versions the client saw. Riak 2.0 refined the scheme into <strong>dotted version vectors</strong>. They track causality more precisely and stop the number of siblings from growing without bound when many clients write concurrently.</p>
+<p>Mind the terminology. The Dynamo paper calls its mechanism "vector clocks". Version vectors and vector clocks are closely related but not the same. For comparing the states of replicas, version vectors are the right structure. <a href="#/ch9/learn/causality">Chapter 9</a> draws the distinction.</p>
 <h3>CRDTs: merges that cannot go wrong</h3>
-<p>A <strong>conflict-free replicated data type</strong> (CRDT) is designed so that replicas can accept updates independently and always merge to the same result. <em>State-based</em> CRDTs exchange whole states, and their merge function must be commutative, associative and idempotent, so states can be merged in any order and any number of times. <em>Operation-based</em> CRDTs exchange operations instead; concurrent operations must commute, and every operation must be delivered reliably and in causal order. The classic types:</p>`,
+<p>A <strong>conflict-free replicated data type</strong> (CRDT) is designed so that replicas can accept updates independently and always merge to the same result. <em>State-based</em> CRDTs exchange whole states. Their merge function must be commutative, associative and idempotent. That means states can be merged in any order and any number of times. <em>Operation-based</em> CRDTs exchange operations instead. Concurrent operations must commute, meaning they give the same result in either order. Every operation must also be delivered reliably and in causal order. The classic types:</p>`,
         },
         {
           type: "table",
           title: "A field guide to common CRDTs",
           headers: ["Type", "State kept", "Merge", "Good for", "Catch"],
           rows: [
-            ["G-Counter", "One count per replica", "Element-wise maximum; value is the sum", "Likes, page views", "Can only grow"],
-            ["PN-Counter", "Two G-Counters, one for increments and one for decrements", "Merge each; value is P minus N", "Stock levels, up and down votes", "Can't enforce \"never below zero\""],
+            ["G-Counter (grow-only counter)", "One count per replica", "Element-wise maximum. The value is the sum", "Likes, page views", "Can only grow"],
+            ["PN-Counter (positive-negative counter)", "Two G-Counters, one for increments and one for decrements", "Merge each. The value is P minus N", "Stock levels, up and down votes", "Can't enforce \"never below zero\""],
             ["LWW-Register", "One value plus a timestamp", "Keep the larger timestamp", "Fields where losing a concurrent write is acceptable", "Convergent but lossy: it is last write wins"],
-            ["OR-Set (observed-remove)", "Each element with unique tags for the adds that created it, plus removed tags", "Union of adds; a remove deletes only the tags it observed", "Carts, tags, membership lists", "A concurrent add beats a remove (add wins); tag metadata grows"],
+            ["OR-Set (observed-remove)", "Each element with unique tags for the adds that created it, plus removed tags", "Union of adds. A remove deletes only the tags it observed", "Carts, tags, membership lists", "A concurrent add beats a remove (add wins), and tag metadata grows"],
             ["Sequence (RGA and similar)", "Ordered elements with unique IDs", "Each insertion is anchored to its neighbor's ID", "Collaborative text and lists", "Deleted elements linger as tombstones"],
           ],
         },
         {
           type: "text",
-          html: `<p>CRDTs are not free. Their metadata grows (tags for every addition, tombstones for removed elements, an entry per replica in every counter) and must be garbage-collected carefully, since an OR-Set replica that forgets a removed tag too early can let an old state resurrect the element. And some rules cannot be guaranteed by any merge. "A balance never goes negative" or "a username is unique" depends on what other replicas are doing right now, so it needs coordination, through a single leader or consensus, not a cleverer data type.</p>`,
+          html: `<p>CRDTs are not free. Their metadata grows: tags for every addition, tombstones for removed elements, an entry per replica in every counter. It must be garbage-collected carefully, because an OR-Set replica that forgets a removed tag too early can let an old state resurrect the element.</p>
+<p>And some rules cannot be guaranteed by any merge. "A balance never goes negative" or "a username is unique" depends on what other replicas are doing right now. It needs coordination, through a single leader or consensus, not a cleverer data type.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "Amazon Dynamo", year: "2007", tag: "Shopping cart", html: "The Dynamo paper explains that the cart merges divergent versions so an 'add to cart' is never lost; the price is that items a customer deleted can occasionally resurface after reconciliation." },
-            { org: "Riak", tag: "Siblings and CRDTs", html: "With <code>allow_mult</code> enabled, Riak keeps concurrent writes as siblings and returns them all on read, with a causal context the client must send back. Riak 2.0 added dotted version vectors to curb sibling explosion, and CRDT-based data types: counters, sets, maps, and registers and flags inside maps." },
-            { org: "Apache Cassandra", tag: "LWW per cell", html: "Every regular cell carries a write timestamp, and versions of a cell are always reconciled by last write wins; there are no siblings. Elements of non-frozen collections are separate cells, so concurrent adds of different elements to a set both survive, and counter columns use a separate mechanism." },
-            { org: "Automerge, Yjs and Redis", tag: "CRDTs in production", html: "Automerge and Yjs are open-source CRDT libraries for building collaborative and offline-first apps. Redis Enterprise's Active-Active databases use CRDTs so that every region can accept writes and still converge." },
-            { org: "SoundCloud Roshi", year: "2014", tag: "LWW-element-set", html: "SoundCloud open-sourced Roshi, a time-series event store for its stream built on Redis, which implements a last-writer-wins element set (a CRDT) so replicas can merge without coordination." },
+            { org: "Amazon Dynamo", year: "2007", tag: "Shopping cart", html: "The Dynamo paper explains that the cart merges divergent versions so an 'add to cart' is never lost. The price is that items a customer deleted can occasionally resurface after reconciliation." },
+            { org: "Riak", tag: "Siblings and CRDTs", html: "With <code>allow_mult</code> enabled, Riak keeps concurrent writes as siblings and returns them all on read, with a causal context the client must send back. Riak 2.0 added dotted version vectors to curb sibling explosion. It also added CRDT-based data types: counters, sets, maps, and registers and flags inside maps." },
+            { org: "Apache Cassandra", tag: "LWW per cell", html: "Every regular cell carries a write timestamp, and versions of a cell are always reconciled by last write wins. There are no siblings. Elements of non-frozen collections are separate cells, so concurrent adds of different elements to a set both survive. Counter columns use a separate mechanism." },
+            { org: "Automerge, Yjs and Redis", tag: "CRDTs in production", html: "Automerge and Yjs are open-source CRDT libraries for building collaborative and offline-first apps. Redis Enterprise's Active-Active databases use CRDTs, so every region can accept writes and still converge." },
+            { org: "SoundCloud Roshi", year: "2014", tag: "LWW-element-set", html: "SoundCloud open-sourced Roshi, a time-series event store for its stream, built on Redis. It implements a last-writer-wins element set (a CRDT), so replicas can merge without coordination." },
           ],
         },
         {
           type: "callout",
           tone: "modern",
           title: "CRDTs left the lab",
-          html: `<p>When the book appeared, CRDTs were mostly a research topic with one prominent database implementation in Riak's data types. Since then the local-first software movement (Ink &amp; Switch, 2019) has made them practical for application developers: libraries such as Automerge and Yjs let apps edit shared documents offline and merge later, and Redis Enterprise uses CRDTs for multi-region writes. Not everyone needs the full machinery: Figma deliberately chose a simpler, server-authoritative design inspired by CRDTs, with last-writer-wins per property, because conflicting edits are rare and a central server was acceptable.</p>`,
+          html: `<p>When the book appeared, CRDTs were mostly a research topic, with one prominent database implementation in Riak's data types. Since then the local-first software movement (Ink &amp; Switch, 2019) has made them practical for application developers. Libraries such as Automerge and Yjs let apps edit shared documents offline and merge later, and Redis Enterprise uses CRDTs for multi-region writes.</p>
+<p>Not everyone needs the full machinery. Figma deliberately chose a simpler, server-authoritative design inspired by CRDTs, with last-writer-wins per property. Conflicting edits are rare, and a central server was acceptable.</p>`,
         },
         {
           type: "compare",
           title: "LWW, siblings or CRDTs?",
           items: [
             { title: "Last write wins", tone: "warn", html: "<p><strong>Use when</strong> each key is written once (immutable data, UUID keys) or losing a concurrent update is harmless, as in a cache.</p><p><strong>Cost:</strong> acknowledged writes can vanish silently, and clock skew can drop even non-concurrent writes.</p>" },
-            { title: "Siblings + application merge", tone: "info", html: "<p><strong>Use when</strong> only the application knows how to combine values, such as documents a person can reconcile.</p><p><strong>Cost:</strong> every reader must merge; removals need tombstones; merge bugs are easy to write and hard to spot.</p>" },
-            { title: "CRDTs", tone: "ok", html: "<p><strong>Use when</strong> the data fits a known type: counters, sets, maps, text.</p><p><strong>Cost:</strong> metadata growth and garbage collection; no help with invariants that need coordination, such as uniqueness or non-negative balances.</p>" },
+            { title: "Siblings + application merge", tone: "info", html: "<p><strong>Use when</strong> only the application knows how to combine values, such as documents a person can reconcile.</p><p><strong>Cost:</strong> every reader must merge, removals need tombstones, and merge bugs are easy to write and hard to spot.</p>" },
+            { title: "CRDTs", tone: "ok", html: "<p><strong>Use when</strong> the data fits a known type: counters, sets, maps, text.</p><p><strong>Cost:</strong> metadata grows and needs garbage collection. CRDTs also don't help with rules that need coordination, such as uniqueness or non-negative balances.</p>" },
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Two clients update the same key concurrently in a leaderless store. How do you avoid losing data?" A strong answer opens with the definition (concurrent means neither write knew about the other, whatever the clocks say) and explains why timestamps can't decide it. Then detection: a version number per key on one replica, a version vector across replicas, returned on reads and sent back on writes, where dominance means "overwrite" and incomparability means "keep both". Finally the merge: union with tombstones or an OR-Set for a cart, a CRDT counter for counts, last write wins only for immutable or disposable data.</p>
-<p>A frequent weak spot is "use vector clocks to order the writes". Version vectors don't order concurrent writes; they detect that the writes are concurrent, so that something else can merge them.</p>`,
+          html: `<p>"Two clients update the same key concurrently in a leaderless store. How do you avoid losing data?" Interviewers want to see that you separate detecting a conflict from resolving it. A good answer goes like this. Start with the definition: concurrent means neither write knew about the other, whatever the clocks say. Explain why timestamps can't decide it.</p>
+<p>Use a version number per key on one replica, or a version vector across replicas. Return it on reads and send it back on writes. A version can replace another if its vector is at least as large in every entry and strictly larger in at least one. If each vector is ahead in a different entry, keep both versions. For a cart, merge with a union and tombstones or use an OR-Set. Use a CRDT counter for counts and last write wins only for immutable or disposable data.</p>
+<p>A frequent weak spot is "use vector clocks to order the writes". Version vectors don't order concurrent writes. They detect that the writes are concurrent, so that something else can merge them.</p>`,
         },
         {
           type: "quiz",
           q: "The server holds siblings v3 [milk, flour] and v4 [eggs, ham]. Client 1 last read the cart at version 3 and now writes [milk, flour, bacon] with version 3. What does the server store afterwards?",
           options: [
             "Only v5 [milk, flour, bacon], the most recent write",
-            "v4 [eggs, ham] and v5 [milk, flour, bacon]: v3 is overwritten because the client saw it, v4 is concurrent and kept",
+            "v4 [eggs, ham] and v5 [milk, flour, bacon]. v3 is overwritten because the client saw it, and v4 is concurrent, so it is kept",
             "v3, v4 and v5, because siblings are never deleted",
             "Only v4, because the incoming version 3 is older than 4",
           ],
           answer: 1,
-          explain: "The version number tells the server what the client had seen: everything at or below 3 was merged into the new value and can go, while v4 was written after that read, so the client never saw it and it must be kept. Option A is what last write wins would do, silently losing eggs and ham. Option D treats the version like a timestamp; the server never rejects a write for carrying a lower number, it only uses the number to decide which existing values the write replaces.",
+          explain: "The version number tells the server what the client had seen. Everything at or below 3 was merged into the new value and can go. Version 4 was written after that read, so the client never saw it and it must be kept. Option A is what last write wins would do, silently losing eggs and ham. Option D treats the version like a timestamp. The server never rejects a write for carrying a lower number. It only uses the number to decide which existing values the write replaces.",
         },
       ],
     },
   ],
 
   takeaways: [
-    "Copying data that never changes is trivial; everything hard in replication comes from <strong>propagating changes</strong> and from the window in which copies disagree. Replicas scale reads and survive machine loss, but they neither scale writes nor replace backups.",
+    "Copying data that never changes is trivial. Everything hard in replication comes from <strong>propagating changes</strong> and from the window in which copies disagree. Replicas scale reads and survive machine loss, but they neither scale writes nor replace backups.",
     "Single-leader replication avoids conflicts by funneling every write through one node. The real dial is <strong>how many followers must confirm before \"OK\"</strong>, trading latency and availability for durability.",
-    "Failover is the most dangerous moment: asynchronous tails vanish, outside systems disagree with the rewritten history, and an old leader that never got the memo causes <strong>split brain</strong>. Majority-based (consensus) replication exists to make it safe.",
-    "The replication log is an interface: statement replay is nondeterministic, physical WAL shipping couples versions, and <strong>logical row-based logs</strong> decouple them and double as a change feed.",
-    "Asynchronous followers make reads eventually consistent. Give users named guarantees (<strong>read-your-writes, monotonic reads, consistent prefix</strong>) by controlling where each read goes, and design for lag of minutes, not milliseconds.",
+    "Failover is the most dangerous moment. Writes still only on an asynchronous leader can vanish, and outside systems can disagree with the new history. If the old leader still thinks it's in charge, you can get <strong>split brain</strong>. Majority-based (consensus) replication exists to make failover safe.",
+    "The replication log is an interface. Replaying SQL statements can give different results on different replicas, and shipping the physical write-ahead log (WAL) ties leader and followers to the same version. <strong>Logical row-based logs</strong> avoid both problems, and they double as a change feed.",
+    "Asynchronous followers make reads eventually consistent. Give users named guarantees (<strong>read-your-writes, monotonic reads, consistent prefix</strong>) by controlling where each read goes. Design for lag of minutes, not milliseconds.",
     "Multi-leader and leaderless designs buy local writes and availability by accepting concurrent writes. <strong>Conflicts are the price, not an edge case</strong>, so choose your resolution rule deliberately, per kind of data.",
-    "<strong>w + r &gt; n makes fresh reads likely, not guaranteed</strong>: sloppy quorums break the overlap, and concurrent writes, partial failures and stale restores return old values even with it. Quorums alone never give linearizability.",
-    "Detect concurrency with <strong>causality</strong> (happens-before, version vectors), not clocks. Last write wins converges by silently discarding data; siblings and CRDTs keep it.",
+    "<strong>w + r &gt; n makes fresh reads likely, not guaranteed.</strong> Sloppy quorums break the overlap. Concurrent writes, partial failures and stale restores can return old values even when w + r &gt; n. Quorums alone never give linearizability.",
+    "Detect concurrency with <strong>causality</strong> (happens-before, version vectors), not clocks. Last write wins converges by silently discarding data. Siblings and CRDTs keep it.",
   ],
 
   connections: [
-    { to: "ch1", html: "Replication serves Chapter 1's goals of reliability (surviving faults) and scalability (read throughput). Waiting for the slowest synchronous follower is tail-latency amplification; waiting for only w of n replicas is a way to hide the tail." },
-    { to: "ch3", html: "WAL shipping reuses the storage engine's write-ahead log from Chapter 3, and Aurora takes this to the extreme by replicating only redo records to its storage layer." },
-    { to: "ch4", html: "Rolling upgrades with followers on different versions need forward- and backward-compatible log formats, one reason logical replication logs exist; the change stream itself is an encoded dataflow." },
-    { to: "ch6", html: "Real systems both partition and replicate: each partition has its own leader or replica set, consistent prefix anomalies arise because partitions replicate independently, and quorum n is per key, placed by the partitioning scheme (Dynamo's preference list)." },
-    { to: "ch7", html: "The double-booked meeting room is write skew across leaders; serializable transactions and single-leader enforcement are what prevent it. Lost updates under home-datacenter routing are a transaction problem too." },
-    { to: "ch8", html: "Failure detection by timeout, process pauses that look like dead leaders, clock skew that makes last write wins drop non-concurrent writes, and fencing tokens that stop deposed leaders are all developed in Chapter 8." },
-    { to: "ch9", html: "Safe automatic failover is a consensus problem (Raft, Paxos, Zab), quorums alone are not linearizable, and version vectors vs vector clocks, Lamport timestamps and causal consistency formalize this chapter's happens-before." },
-    { to: "ch11", html: "Logical replication logs are change data capture: tools like Debezium turn the binlog or logical decoding stream into events, and Kafka's per-partition ordering is consistent prefix in practice." },
-    { to: "ch12", html: "Treating the replication log as the source of truth and everything else as derived data is the unbundled-database idea; enforcing constraints like uniqueness without synchronous coordination is revisited there." },
+    { to: "ch1", html: "Replication helps a system survive faults and handle more reads, two goals from Chapter 1. Waiting for the slowest synchronous follower amplifies tail latency: one slow follower holds up the write. Waiting for only w of n replicas can hide that delay." },
+    { to: "ch3", html: "WAL shipping reuses the storage engine's write-ahead log from Chapter 3. Aurora takes this to the extreme by replicating only redo records to its storage layer." },
+    { to: "ch4", html: "Rolling upgrades put followers on different versions, so log formats must be forward- and backward-compatible. That is one reason logical replication logs exist. The change stream itself is an encoded dataflow." },
+    { to: "ch6", html: "Real systems both partition and replicate: each partition has its own leader or replica set. Consistent prefix anomalies arise because partitions replicate independently. Quorum n is per key, placed by the partitioning scheme (Dynamo's preference list)." },
+    { to: "ch7", html: "The double-booked meeting room is write skew across leaders. Serializable transactions and single-leader enforcement are what prevent it. Lost updates under home-datacenter routing are a transaction problem too." },
+    { to: "ch8", html: "Chapter 8 develops several ideas used here. Timeouts can mistake a paused process for a dead leader. Clock skew can make last write wins drop even non-concurrent writes, and fencing tokens stop old leaders from acting after replacement." },
+    { to: "ch9", html: "Safe automatic failover is a consensus problem (Raft, Paxos, Zab), and quorums alone are not linearizable. Chapter 9 also formalizes this chapter's happens-before, with version vectors vs vector clocks, Lamport timestamps and causal consistency." },
+    { to: "ch11", html: "Logical replication logs are change data capture. Tools like Debezium turn the binlog or logical decoding stream into events, and Kafka's per-partition ordering is consistent prefix in practice." },
+    { to: "ch12", html: "Treating the replication log as the source of truth and everything else as derived data is the unbundled-database idea. Chapter 12 also revisits how to enforce constraints like uniqueness without synchronous coordination." },
   ],
 
   furtherReading: [
     { title: "Dynamo: Amazon's Highly Available Key-value Store (SOSP 2007)", url: "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf", note: "The origin of Dynamo-style replication: preference lists, sloppy quorums, hinted handoff, Merkle-tree anti-entropy, vector clocks and the shopping cart." },
     { title: "PostgreSQL documentation: High Availability, Load Balancing, and Replication", url: "https://www.postgresql.org/docs/current/high-availability.html", note: "A clear official reference for streaming replication, synchronous standbys, hot standby and their trade-offs." },
     { title: "Jepsen analyses", url: "https://jepsen.io/analyses", note: "Independent tests of what real databases do under partitions, including lost writes under last write wins and failover bugs." },
-    { title: "Local-first software (Ink & Switch, 2019)", url: "https://www.inkandswitch.com/essay/local-first/", note: "Why offline-capable multi-leader apps matter and how CRDTs make them practical; co-authored by Martin Kleppmann." },
+    { title: "Local-first software (Ink & Switch, 2019)", url: "https://www.inkandswitch.com/essay/local-first/", note: "Why offline-capable multi-leader apps matter and how CRDTs make them practical. Co-authored by Martin Kleppmann." },
     { title: "Automerge", url: "https://automerge.org", note: "A production CRDT library whose documentation is a good hands-on introduction to mergeable data types." },
     { title: "Conflict-free Replicated Data Types (Shapiro, Preguiça, Baquero, Zawirski, 2011)", note: "The paper that formalized state-based and operation-based CRDTs." },
     { title: "Session Guarantees for Weakly Consistent Replicated Data (Terry et al., 1994)", note: "Defines read-your-writes, monotonic reads, writes-follow-reads and monotonic writes, the source of this chapter's replication-lag guarantees." },
     { title: "Probabilistically Bounded Staleness for Practical Partial Quorums (Bailis et al., VLDB 2012)", url: "https://www.vldb.org/pvldb/vol5/p776_peterbailis_vldb2012.pdf", note: "Quantifies how 'eventual' eventual consistency is for a given n, w and r." },
-    { title: "Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases (SIGMOD 2017)", url: "https://www.amazon.science/publications/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases", note: "Quorum replication of the redo log across three availability zones: the log is the database." },
+    { title: "Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases (SIGMOD 2017)", url: "https://www.amazon.science/publications/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases", note: "Quorum replication of the redo log across three availability zones. The log is the database." },
     { title: "Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service (USENIX ATC 2022)", url: "https://www.usenix.org/conference/atc22/presentation/elhemali", note: "Shows how DynamoDB differs from Dynamo, with a Multi-Paxos leader per partition." },
     { title: "GitHub: October 21 post-incident analysis (2018)", url: "https://github.blog/news-insights/company-news/oct21-post-incident-analysis/", note: "A detailed, candid account of cross-region automatic failover going wrong." },
     { title: "GitLab: Postmortem of database outage of January 31 (2017)", url: "https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/", note: "Replication lag, re-seeding a replica, and why replicas are not backups." },

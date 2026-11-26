@@ -8,25 +8,27 @@ DDIA.registerDeepDive("ch10", {
       kicker: "Outputs and workflows",
       concepts: ["output-of-batch-jobs", "workflow-engine", "immutable-output-swap", "human-fault-tolerance"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>A nightly job can produce perfect results and still break the website while publishing them. Build the new dataset beside the old one, switch readers over in one step, and switch back if something is wrong.</p>` },
         {
           type: "problem",
-          html: `<p>Back at Pebble, the joins are done: tonight's job has computed fresh "people you may know" lists for all 300 million users. The website must answer each lookup in a few milliseconds, so the results have to land in a serving database. The obvious plan: inside every reduce task, open a client to the production database and insert each row as soon as it's computed.</p>
-<p>Count what goes wrong. Every insert is a network round trip, so a task that could stream records as fast as its disk reads them now crawls at the database's pace. Five hundred tasks writing at batch speed swamp a database that is also serving live traffic, and pages slow down for everyone. While the job runs, half the users see tonight's lists and half see last night's. A task that dies and is retried writes its first rows twice. And if tonight's code has a bug, it has already overwritten last night's good data: rolling back the code doesn't roll back the damage.</p>`,
+          html: `<p>Back at Pebble, the joins are done. Tonight's job has computed fresh "people you may know" lists for all 300 million users. The website must answer each lookup in a few milliseconds, so the results have to land in a serving database. The obvious plan is to open a client to the production database inside every reduce task. Insert each row as soon as it's computed.</p>
+<p>Now count the ways this goes wrong. Every insert needs a network round trip. A task that could stream records as fast as its disk reads them now crawls at the database's pace. Five hundred tasks writing at batch speed swamp a database that is also serving live traffic. Pages slow down for everyone. While the job runs, half the users see tonight's lists and half see last night's. If a task dies and is retried, it writes its first rows twice. And if tonight's code has a bug, it has already overwritten last night's good data. Rolling back the code doesn't roll back the damage.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat a batch job as a pure function. Never modify its inputs or any external system; write a complete new output to a fresh location, <strong>publish it atomically</strong>, and keep the previous version so a bad run can be undone by switching back.</p>`,
+          html: `<p>Treat a batch job as a pure function: the same input gives the same output, with no changes elsewhere. Never modify its inputs or any external system. Write a complete new output to a fresh location and <strong>publish it atomically</strong>, so readers see the whole thing in one step. Keep the previous version, and undo a bad run by switching back.</p>`,
         },
         {
           type: "text",
           html: `<h3>What batch jobs actually produce</h3>
-<p>Reports for analysts are the smaller part. Much batch output is a <strong>derived dataset</strong> that another system serves. Search indexes are the classic case: as the first section mentioned, Google rebuilt its production web-search index as a sequence of five to ten MapReduce jobs. A Lucene or Solr index can be built the same way: mappers partition the documents, each reducer builds the index files for one partition, and the files land in the distributed filesystem. The index is immutable once written: when documents change, rebuild it on the next run, or add new segments and merge them in the background as LSM-trees do (Chapter 3).</p>
-<p>Other outputs: trained models such as spam classifiers, recommendation tables keyed by user or item ID, and aggregated warehouse tables.</p>
+<p>Reports for analysts are the smaller part. Much batch output is a <strong>derived dataset</strong> that another system serves. Search indexes are the classic case. As the first section mentioned, Google rebuilt its production web-search index as a sequence of five to ten MapReduce jobs.</p>
+<p>A Lucene or Solr index can be built the same way. Mappers partition the documents, and each reducer builds the index files for one partition. The files land in the distributed filesystem. Once written, the index is immutable. When documents change, rebuild it on the next run. Or add new segments and merge them in the background, as LSM-trees do (Chapter 3).</p>
+<p>Other outputs include trained models such as spam classifiers, recommendation tables keyed by user or item ID, and aggregated warehouse tables.</p>
 <h3>Why tasks shouldn't write into the live database</h3>
 <ol>
 <li><strong>Speed.</strong> A request per record, even batched, is orders of magnitude slower than a task's own throughput of sequential file I/O.</li>
-<li><strong>Operational coupling.</strong> Hundreds of parallel tasks can overwhelm the database and degrade it for its other users, turning a background job into a production incident.</li>
-<li><strong>Broken all-or-nothing.</strong> The framework promises that a job's output appears completely or not at all. External writes escape that promise: other systems see partial results mid-job, and retried or speculative attempts can write the same rows twice.</li>
+<li><strong>Operational coupling.</strong> Hundreds of parallel tasks can overwhelm the database and slow it down for other users. A background job becomes a production incident.</li>
+<li><strong>Broken all-or-nothing.</strong> The framework promises that a job's output appears completely or not at all. External writes escape that promise. Other systems see partial results mid-job, and retried or speculative attempts can write the same rows twice.</li>
 </ol>`,
         },
         {
@@ -53,16 +55,18 @@ DDIA.registerDeepDive("ch10", {
           type: "viz",
           id: "ch10/batch-output",
           title: "Publishing batch output",
-          caption: "Try the default first, Writing rows into the live DB with the task failure on, and press Play. Notice that half the users see v42 while the job is still running, the web app's p99 jumps from 12 to 85 ms, and T3's retry leaves 30,000 duplicate rows. Then switch to Building files, then swapping and replay: readers see nothing until one atomic switch, and the failed attempt leaves no trace. Finally turn on The new code has a bug in both modes and compare how long the undo takes (hours versus seconds). All numbers are illustrative.",
+          caption: "Try the default first, Writing rows into the live DB with the task failure on, and press Play. Notice that half the users see v42 while the job is still running. The web app's p99 jumps from 12 to 85 ms, and T3's retry leaves 30,000 duplicate rows. Then switch to Building files, then swapping and replay. Readers see nothing until one atomic switch, and the failed attempt leaves no trace. Finally turn on The new code has a bug in both modes. Compare how long the undo takes: hours versus seconds. All numbers are illustrative.",
         },
         {
           type: "text",
-          html: `<p>In the direct-write run, the harm happens <em>during</em> the job: readers watched v42 rows trickle in (100,000 of them by the halfway point), live reads slowed while the database absorbed batch writes, and the retry duplicated 30,000 rows. In the swap run, readers noticed nothing until a single switch.</p>
+          html: `<p>In the direct-write run, the harm happens <em>during</em> the job. Readers watch v42 rows trickle in, reaching 100,000 by the halfway point. Live reads slow while the database absorbs batch writes, and the retry duplicates 30,000 rows. In the swap run, readers notice nothing until a single switch.</p>
 <h3>How the framework makes output all-or-nothing</h3>
-<p>Hadoop's output committer gives every <strong>task attempt</strong> its own directory under <code>_temporary</code>, and only one attempt per task may commit. A finished attempt asks the application master for permission (Spark's driver does the same through its <code>OutputCommitCoordinator</code>); if a speculative twin already committed, the request is refused and its files are discarded. Committed output is moved into place by renaming, and once every task has committed, the job commit finalizes the directory and writes an empty <code>_SUCCESS</code> marker that downstream jobs wait for. On HDFS a rename is a cheap, atomic metadata operation. On object stores such as S3 a "rename" is a copy plus a delete, which is why special S3 committers and table formats exist.</p>
+<p>Hadoop's output committer gives every <strong>task attempt</strong> its own directory under <code>_temporary</code>. Only one attempt per task may commit. When an attempt finishes, it asks the application master for permission. Spark's driver does the same through its <code>OutputCommitCoordinator</code>. If a speculative twin has already committed, the request is refused and its files are discarded.</p>
+<p>Committed output moves into place through a rename. Once every task has committed, the job commit finalizes the directory. It also writes an empty <code>_SUCCESS</code> marker, which downstream jobs wait for. On HDFS, a rename is a cheap, atomic metadata operation. On object stores such as S3, a "rename" is a copy plus a delete. That's why special S3 committers and table formats exist.</p>
 <h3>Build the database inside the job</h3>
-<p>The clean way to feed a serving system is to have the job produce the database itself: files in the store's own format, sorted by key, written to the job's output directory and loaded in bulk by the serving nodes. Voldemort's read-only stores, Terrapin, ElephantDB and HBase bulk loading all work this way. It suits MapReduce perfectly, because extracting a key and sorting by it is exactly what the shuffle already does, the same work as building a search index.</p>
-<p>Voldemort's swap is the pattern to remember: nodes keep serving the old files while copying the new version to local disk, switch atomically, and switch back if anything looks wrong, since the old files are untouched.</p>`,
+<p>The clean way to feed a serving system is to have the job produce the database itself. It writes files in the store's own format, sorted by key, into the job's output directory. The serving nodes then load them in bulk. Voldemort's read-only stores, Terrapin, ElephantDB and HBase bulk loading all work this way.</p>
+<p>This suits MapReduce perfectly. Extracting a key and sorting by it is exactly what the shuffle already does. It's the same work as building a search index.</p>
+<p>Voldemort's swap is the pattern to remember. Nodes keep serving the old files while copying the new version to local disk. They switch atomically. If anything looks wrong, they switch back, which works because the old files are untouched.</p>`,
         },
         {
           type: "diagram",
@@ -103,16 +107,18 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "text",
           html: `<h3>The philosophy: immutable inputs, output as the only effect</h3>
-<p>This is the Unix discipline from earlier in the chapter, applied to whole datasets. A job never modifies its inputs and has no side effects beyond its output. That restriction buys a lot:</p>
+<p>This is the Unix discipline from earlier in the chapter, applied to whole datasets. A job never modifies its inputs, and its output is its only side effect. That restriction buys a lot:</p>
 <ul>
-<li><strong>Human fault tolerance.</strong> Ship a bug and the output is wrong, but the inputs are intact: roll back the code and rerun, or point readers at yesterday's output. A database updated by read-write transactions has no such undo. Cheap undo also lets teams ship features faster.</li>
-<li><strong>Safe retries.</strong> Automatic retries are only correct because inputs never change and failed attempts leave nothing behind.</li>
-<li><strong>One input, many consumers.</strong> The same files feed many jobs, including checks that compare today's output with yesterday's and block publication if something collapses.</li>
-<li><strong>Logic separated from wiring.</strong> A job only knows "read this directory, write that one", so one team writes it and another decides where and when it runs.</li>
+<li><strong>Human fault tolerance.</strong> Ship a bug and the output is wrong, but the inputs are intact. Roll back the code and rerun, or point readers at yesterday's output. A database updated by read-write transactions has no such undo. Cheap undo also lets teams ship features faster.</li>
+<li><strong>Safe retries.</strong> Automatic retries are correct only because inputs never change and failed attempts leave nothing behind.</li>
+<li><strong>One input, many consumers.</strong> The same files feed many jobs. Checks can compare today's output with yesterday's and block publication if something collapses.</li>
+<li><strong>Logic separated from wiring.</strong> A job only knows "read this directory, write that one". One team writes it, and another decides where and when it runs.</li>
 </ul>
 <h3>Workflows: chains of jobs and a scheduler on top</h3>
-<p>One job rarely suffices; the book mentions recommendation systems built from 50 to 100 chained MapReduce jobs. Hadoop links jobs only by directory name: job 2's input directory is job 1's output directory, and that output counts only once job 1 has completed successfully. A <strong>workflow scheduler</strong> such as Oozie, Azkaban, Luigi, Airflow or Pinball manages the DAG: it starts each job when its inputs are ready, retries failures, alerts humans and runs backfills. Pig, Hive, Cascading, Crunch and FlumeJava go further, compiling one program into a multi-job workflow.</p>
-<p>The rule that keeps workflows sane: make each task <strong>deterministic and idempotent</strong>, and have it overwrite a whole output partition (say <code>dt=2025-01-14/</code>) rather than append, so a rerun or backfill replaces exactly what it owns. Write self-describing, evolvable formats such as Avro or Parquet (Chapter 4). Two caveats: idempotent upserts into a live store prevent duplicates but not the half-updated view readers get mid-job; and truly external side effects, like emails or payment calls, belong in a separate idempotent step that runs after the output is committed.</p>`,
+<p>One job is rarely enough. The book mentions recommendation systems built from 50 to 100 chained MapReduce jobs. Hadoop links jobs only by directory name. Job 2's input directory is job 1's output directory, and that output counts only once job 1 has completed successfully.</p>
+<p>A <strong>workflow scheduler</strong> such as Oozie, Azkaban, Luigi, Airflow or Pinball manages the DAG. It starts each job when its inputs are ready. It also retries failures, alerts humans and runs backfills. Pig, Hive, Cascading, Crunch and FlumeJava go further: they compile one program into a multi-job workflow.</p>
+<p>The rule that keeps workflows sane is to make each task <strong>deterministic and idempotent</strong>. The same input must give the same output, and a retry must not add an extra effect. Have each task overwrite a whole output partition, such as <code>dt=2025-01-14/</code>, rather than append. A rerun or backfill then replaces exactly what it owns. Use self-describing, evolvable formats such as Avro or Parquet (Chapter 4).</p>
+<p>Two caveats matter here. Idempotent upserts into a live store prevent duplicates, but readers still see a half-updated view mid-job. Truly external side effects, like emails or payment calls, belong in a separate idempotent step. Run that step after the output is committed.</p>`,
         },
         {
           type: "keypoints",
@@ -131,29 +137,29 @@ DDIA.registerDeepDive("ch10", {
               org: "LinkedIn Project Voldemort",
               year: "2012",
               tag: "read-only stores",
-              html: "The FAST 2012 paper <em>Serving Large-scale Batch Computed Data with Project Voldemort</em> describes building store files in Hadoop, having servers fetch the new version in parallel while still serving the old one, swapping atomically and rolling back instantly. It served batch-computed features such as People You May Know.",
+              html: "The FAST 2012 paper <em>Serving Large-scale Batch Computed Data with Project Voldemort</em> describes building store files in Hadoop. Servers fetch the new version in parallel while still serving the old one. They then swap atomically, with instant rollback. It served batch-computed features such as People You May Know.",
             },
             {
               org: "Apache HBase",
               tag: "bulk load",
-              html: "A MapReduce or Spark job writes HFiles, HBase's own storage files, sorted by row key; the bulk-load tool (<code>completebulkload</code>) then moves them into the live regions, bypassing the normal write path entirely.",
+              html: "A MapReduce or Spark job writes HFiles, HBase's own storage files, sorted by row key. The bulk-load tool (<code>completebulkload</code>) then moves them into the live regions. This bypasses the normal write path entirely.",
             },
             {
               org: "Apache Hadoop",
               tag: "output committer",
-              html: "<code>FileOutputCommitter</code> writes each task attempt under <code>_temporary</code>, commits successful attempts by renaming, and writes an empty <code>_SUCCESS</code> file when the job completes. Schedulers commonly wait for that marker before starting downstream work.",
+              html: "<code>FileOutputCommitter</code> writes each task attempt under <code>_temporary</code>. It commits successful attempts by renaming. When the job completes, it writes an empty <code>_SUCCESS</code> file. Schedulers commonly wait for that marker before starting downstream work.",
             },
             {
               org: "Google Percolator",
               year: "2010",
               tag: "limits of rebuilding",
-              html: "Google moved web indexing from batch MapReduce passes that reprocessed the whole repository to incremental processing with Percolator (OSDI 2010); the paper reports that the average age of documents in search results fell by 50%. Rebuilding everything stops being enough when freshness matters.",
+              html: "Google moved web indexing from batch MapReduce passes that reprocessed the whole repository to incremental processing with Percolator (OSDI 2010). The paper reports that the average age of documents in search results fell by 50%. Rebuilding everything stops being enough when freshness matters.",
             },
             {
               org: "Apache Airflow",
               year: "2014",
               tag: "functional data engineering",
-              html: "Started at Airbnb by Maxime Beauchemin in 2014 and an Apache top-level project since 2019. His 2018 essay <em>Functional Data Engineering</em> argues for deterministic, idempotent tasks that overwrite immutable partitions, which makes reruns and backfills safe.",
+              html: "Maxime Beauchemin started Airflow at Airbnb in 2014, and it became an Apache top-level project in 2019. His 2018 essay <em>Functional Data Engineering</em> argues for deterministic, idempotent tasks that overwrite immutable partitions. This makes reruns and backfills safe.",
             },
           ],
         },
@@ -161,7 +167,7 @@ DDIA.registerDeepDive("ch10", {
           type: "callout",
           tone: "modern",
           title: "Table formats turned the swap into a commit",
-          html: `<p>Open table formats, namely Apache Iceberg (started at Netflix), Delta Lake (from Databricks) and Apache Hudi (from Uber), turn "write new files, then switch atomically" into a table-level commit on object storage. Each commit creates a new snapshot, readers never see half a job, and time travel lets you query or roll back to an earlier snapshot. They exist partly because object stores have no atomic directory rename. Airflow and dbt made partition-overwrite and backfill workflows everyday practice.</p>`,
+          html: `<p>Open table formats turn "write new files, then switch atomically" into a table-level commit on object storage. Apache Iceberg started at Netflix. Delta Lake came from Databricks, and Apache Hudi came from Uber.</p><p>Each commit creates a new snapshot. Readers never see half a job. Time travel lets you query an earlier snapshot or roll back to it. These formats exist partly because object stores have no atomic directory rename. Airflow and dbt made partition-overwrite and backfill workflows everyday practice.</p>`,
         },
         {
           type: "tradeoffs",
@@ -183,19 +189,19 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>In "design a recommendations pipeline", the publishing step is where many candidates hand-wave. A strong answer: build versioned, immutable output (per-partition files sorted by key), validate it against the previous version, bulk-load it into the serving tier, flip readers atomically, keep the last few versions for rollback, and never write to the live store from inside tasks.</p>`,
+          html: `<p>In "design a recommendations pipeline", the publishing step is where many candidates hand-wave. A good answer goes like this. Build versioned, immutable output, with per-partition files sorted by key. Validate it against the previous version, then bulk-load it into the serving tier. Flip readers atomically, and keep the last few versions for rollback. Never write to the live store from inside tasks.</p>`,
         },
         {
           type: "quiz",
-          q: "A Spark job writes recommendations directly into a production Cassandra cluster through its client library, and one task fails and is retried. Which problems does this cause that \"write files, then swap\" avoids?",
+          q: "A Spark job writes recommendations directly into a production Cassandra cluster through its client library. One task fails and is retried. Which problems does \"write files, then swap\" avoid?",
           options: [
             "None worth worrying about: Cassandra writes are upserts, so a retry is harmless",
-            "Readers see a mix of old and new results while the job runs, the retry can duplicate any writes that aren't full overwrites, and the job's write load competes with live traffic",
+            "Readers see old and new results mixed together during the job. The retry can duplicate writes that aren't full overwrites, and batch write load competes with live traffic",
             "The retry fails, because Cassandra rejects writes to keys that already exist",
             "Only that the job takes a little longer to finish",
           ],
           answer: 1,
-          explain: "Upserts make a retry harmless only if every write fully overwrites a row; appending to a list or incrementing a counter is not idempotent. Even then, readers see a mix of old and new data mid-job and the database absorbs batch-scale write load, which is why the first option is tempting but wrong. Cassandra doesn't reject existing keys: an insert simply overwrites. Building immutable output and switching atomically avoids all three problems.",
+          explain: "An upsert makes a retry harmless only if every write fully overwrites a row. Appending to a list or incrementing a counter is not idempotent. Even then, readers see old and new data mixed together mid-job, and the database absorbs batch-scale write load. That's why the first option is tempting but wrong. Cassandra doesn't reject existing keys: an insert simply overwrites. Building immutable output and switching atomically avoids all three problems.",
         },
       ],
     },
@@ -206,22 +212,26 @@ DDIA.registerDeepDive("ch10", {
       kicker: "Context",
       concepts: ["mpp-database", "data-lake", "task-preemption"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>A SQL warehouse is fast for tidy data but struggles with messy files, custom code and tasks that keep getting stopped. Hadoop took any file and any code, and gave up some speed so that only a stopped task reruns, not the whole job.</p>` },
         {
           type: "problem",
-          html: `<p>It's 2008, and your company already owns an MPP warehouse that runs SQL joins across 100 nodes beautifully. But the data you most want to analyze doesn't fit it: clickstream JSON whose format changes every sprint, crawled HTML, images, the output of a C++ feature extractor. Each new source needs a schema, an import job and weeks of the data team's time, and the machine-learning and image code can't be written in SQL at all. Worse, the warehouse restarts a query from scratch when a node dies. That's fine for a five-minute query and hopeless for a six-hour job of 2,000 tasks on a shared cluster where low-priority tasks are routinely evicted.</p>
-<p>Meanwhile, database pioneers were calling MapReduce "a major step backwards", and a 2009 benchmark found parallel databases faster on most analytic tasks. Both camps had a point. So what was Hadoop actually for, and why does it write everything to disk?</p>`,
+          html: `<p>It's 2008, and your company already owns an MPP warehouse. It runs SQL joins across 100 nodes beautifully. But the data you most want to analyze doesn't fit it. Think of clickstream JSON whose format changes every sprint, crawled HTML, images, or the output of a C++ feature extractor.</p>
+<p>Each new source needs a schema, an import job and weeks of the data team's time. The machine-learning and image code can't be written in SQL at all. Worse, the warehouse restarts a query from scratch when a node dies. That's fine for a five-minute query. It's hopeless for a six-hour job of 2,000 tasks on a shared cluster, where low-priority tasks are routinely evicted.</p>
+<p>Meanwhile, database pioneers were calling MapReduce "a major step backwards". A 2009 benchmark found parallel databases faster on most analytic tasks. Both camps had a point. So what was Hadoop actually for, and why does it write everything to disk?</p>`,
         },
         {
           type: "idea",
-          html: `<p>Hadoop is less a database than a general-purpose <strong>operating system for data</strong>: any file format, any code, many engines over the same files. Its disk-heavy, task-level fault tolerance was priced for shared clusters where low-priority batch tasks get killed all the time.</p>`,
+          html: `<p>Hadoop is less a database than a general-purpose <strong>operating system for data</strong>. It accepts any file format and any code, with many engines working over the same files. Its disk-heavy, task-level fault tolerance was priced for shared clusters. On those clusters, low-priority batch tasks get killed all the time.</p>`,
         },
         {
           type: "text",
           html: `<h3>MPP databases: fast, integrated and picky</h3>
-<p><strong>Massively parallel processing (MPP)</strong> databases such as Teradata, Greenplum and Vertica were already running analytic SQL across shared-nothing clusters when Hadoop appeared. Storage layout, query planner, scheduler and executor are one product, tuned together, so the queries they target run very fast, and SQL opens them to analysts and BI tools.</p>
+<p><strong>Massively parallel processing (MPP)</strong> databases were already running analytic SQL across shared-nothing clusters when Hadoop appeared. Teradata, Greenplum and Vertica are examples. Storage layout, query planner, scheduler and executor come as one product, tuned together. The queries they target run very fast, and SQL opens them to analysts and BI tools.</p>
 <h3>Diversity of storage: dump first, model later</h3>
-<p>A database insists that data fit its model (tables, documents) and its own storage format, so every source needs careful modeling and an import before anyone can query it. HDFS files are just bytes, in any encoding. Organizations could therefore copy raw data into one place first and decide how to interpret it later, an approach called a <strong>data lake</strong> or enterprise data hub. It moves the burden of interpretation from the producer to the consumer: schema-on-read, from Chapter 2. The argument, nicknamed the "sushi principle", is that raw data is better: you can't foresee every future question, and collecting data quickly beats waiting for a perfect warehouse schema.</p>
-<p>In practice Hadoop often became the ETL stage in front of the warehouse: raw dumps land in HDFS, MapReduce jobs clean and reshape them, and the results are loaded into the MPP database.</p>`,
+<p>A database insists that data fit its model, such as tables or documents, and its own storage format. Every source therefore needs careful modeling and an import before anyone can query it. HDFS files are just bytes, in any encoding.</p>
+<p>So organizations could copy raw data into one place first and decide later what it means. This approach is called a <strong>data lake</strong> or enterprise data hub. It moves the work of interpreting the data from the producer to the consumer. Chapter 2 calls this schema-on-read: you apply a structure when reading, not before storing.</p>
+<p>The argument is nicknamed the "sushi principle": raw data is better. You can't foresee every future question. Collecting data quickly beats waiting for a perfect warehouse schema.</p>
+<p>In practice, Hadoop often became the ETL stage in front of the warehouse. Raw dumps land in HDFS, and MapReduce jobs clean and reshape them. The results are loaded into the MPP database.</p>`,
         },
         {
           type: "diagram",
@@ -264,12 +274,13 @@ DDIA.registerDeepDive("ch10", {
 <text x="330" y="266" text-anchor="middle" font-size="12" font-weight="700">search index</text>
 <text x="330" y="283" text-anchor="middle" font-size="12">built offline</text>
 </svg>`,
-          caption: "Producers dump data as is; nobody has to agree on a schema before it lands. Each consumer imposes its own interpretation when it reads, and the warehouse becomes one consumer among several.",
+          caption: "Producers dump data as is. Nobody has to agree on a schema before it lands. Each consumer chooses what the bytes mean when it reads them. The warehouse becomes one consumer among several.",
         },
         {
           type: "text",
           html: `<h3>Diversity of processing: not everything is SQL</h3>
-<p>SQL covers a lot, but not ranking models, recommendation systems, full-text indexes with relevance scoring, or image analysis. Those need general-purpose code and libraries. MapReduce let engineers run arbitrary code over huge datasets, and SQL arrived on top later, when Hive compiled queries into MapReduce jobs. Because the storage layer was just files, other engines moved onto the same cluster and the same data: Spark, graph processors, HBase (a BigTable-style store for random reads and writes) and Impala (MPP-style SQL). Nobody had to copy petabytes between specialized systems.</p>`,
+<p>SQL covers a lot, but not ranking models, recommendation systems, full-text indexes with relevance scoring, or image analysis. Those need general-purpose code and libraries. MapReduce let engineers run arbitrary code over huge datasets. SQL arrived on top later, when Hive compiled queries into MapReduce jobs.</p>
+<p>Because the storage layer was just files, other engines could use the same cluster and the same data. These included Spark, graph processors, HBase and Impala. HBase is a BigTable-style store for random reads and writes, while Impala provides MPP-style SQL. Nobody had to copy petabytes between specialized systems.</p>`,
         },
         {
           type: "compare",
@@ -290,9 +301,11 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "text",
           html: `<h3>Designing for frequent faults</h3>
-<p>The two camps also fail differently. An MPP database that loses a node mid-query usually aborts and reruns the whole query, which is reasonable when queries take seconds or minutes, and it keeps as much as it can in memory (hash joins, for example). MapReduce retries individual tasks and writes intermediate data eagerly to disk, partly so retries are cheap and partly because it assumes the data won't fit in memory anyway.</p>
-<p>But machines rarely crash, so why pay for all that I/O? The answer is the environment MapReduce was built for. Google's datacenters run production services and batch jobs on the same machines, isolated by containers and resource limits and ranked by <strong>priority</strong>. Batch work runs at low priority on whatever the services leave over, and it is <strong>preempted</strong> whenever a higher-priority task needs the resources. That lets the cluster overcommit and run at high utilization. According to the book, a MapReduce task running for an hour at Google had roughly a 5% chance of being killed this way, more than ten times the rate of failures from hardware faults and reboots.</p>
-<p>Now multiply. At that rate a ten-minute task is killed with probability p ≈ 0.85%. A job finishes untouched only if every one of its n tasks survives, so the chance that at least one dies is 1 − (1 − p)<sup>n</sup>. It is the same formula as tail-latency amplification in Chapter 1, where one slow backend out of many slows the whole request.</p>`,
+<p>The two camps also fail differently. An MPP database usually aborts and reruns the whole query when it loses a node mid-query. That's reasonable when queries take seconds or minutes. The database also keeps as much as it can in memory, for example in hash joins.</p>
+<p>MapReduce retries individual tasks instead, and it writes intermediate data eagerly to disk. That's partly so retries are cheap, and partly because it assumes the data won't fit in memory anyway.</p>
+<p>But machines rarely crash, so why pay for all that I/O? The answer lies in the environment MapReduce was built for. Google's datacenters run production services and batch jobs on the same machines. Containers and resource limits isolate the work, and <strong>priority</strong> ranks it.</p>
+<p>Batch work runs at low priority on whatever the services leave over. It is <strong>preempted</strong>, meaning stopped, whenever a higher-priority task needs the resources. That lets the cluster overcommit and run at high utilization. According to the book, a MapReduce task running for an hour at Google had roughly a 5% chance of being killed this way. That's more than ten times the rate of failures from hardware faults and reboots.</p>
+<p>Now multiply that risk across a job. At this rate, a ten-minute task is killed with probability p ≈ 0.85%. A job finishes untouched only if every one of its n tasks survives. So the chance that at least one dies is 1 − (1 − p)<sup>n</sup>. This is the same formula as tail-latency amplification in Chapter 1, where one slow backend out of many slows the whole request.</p>`,
         },
         {
           type: "table",
@@ -339,14 +352,16 @@ DDIA.registerDeepDive("ch10", {
         },
         {
           type: "text",
-          html: `<p>With hundreds of tasks, some task almost certainly dies, so recovery must happen per task, and per-task recovery needs intermediate data to survive somewhere durable. That, more than hardware failure, is why MapReduce leans on disks. When the book was written, open-source schedulers preempted far less: YARN's CapacityScheduler preempted to rebalance queues, but general priority preemption wasn't supported in YARN, Mesos or Kubernetes. On clusters where tasks rarely die, MapReduce's caution is mostly wasted, which is the opening that the dataflow engines of the next section exploit.</p>
+          html: `<p>With hundreds of tasks, at least one almost certainly dies. Recovery must therefore happen per task. And per-task recovery needs intermediate data to survive somewhere durable. This, more than hardware failure, is why MapReduce leans on disks.</p>
+<p>When the book was written, open-source schedulers preempted far less. YARN's CapacityScheduler preempted to rebalance queues. But YARN, Mesos and Kubernetes didn't support general priority preemption. On clusters where tasks rarely die, MapReduce's caution is mostly wasted. The dataflow engines in the next section take advantage of that.</p>
 <h3>The great benchmark argument</h3>
-<p>The debate got heated. DeWitt and Stonebraker's 2008 post attacked MapReduce for ignoring decades of database research. Pavlo and colleagues (SIGMOD 2009) benchmarked Hadoop against parallel databases: once data was loaded, the databases were faster on most tasks, but loading and tuning them took much longer. Dean and Ghemawat replied (CACM 2010) that MapReduce's value lay in flexibility, fault tolerance and working directly on raw, heterogeneous data. Each side was right about different things, and the systems have converged since: Impala, Presto/Trino, Hive LLAP and Spark SQL brought columnar storage and vectorized, pipelined execution into the Hadoop world, while MPP databases became more programmable. The last section of this chapter follows that story.</p>`,
+<p>The debate got heated. DeWitt and Stonebraker's 2008 post attacked MapReduce for ignoring decades of database research. Pavlo and colleagues (SIGMOD 2009) benchmarked Hadoop against parallel databases. Once data was loaded, the databases were faster on most tasks. But loading and tuning them took much longer.</p>
+<p>Dean and Ghemawat replied in CACM 2010. They said MapReduce's value lay in flexibility, fault tolerance and working directly on raw, heterogeneous data. Each side was right about different things, and the systems have converged since. Impala, Presto/Trino, Hive LLAP and Spark SQL brought columnar storage and vectorized, pipelined execution into the Hadoop world. Meanwhile, MPP databases became more programmable. The last section of this chapter follows that story.</p>`,
         },
         {
           type: "callout",
           tone: "insight",
-          html: `<p>MapReduce's "wasteful" disk writes are insurance, priced for a world where your tasks are routinely evicted. Change the eviction rate and the right design changes: that is why Spark could keep more in memory on dedicated clusters, and why clusters built on spot instances still value task-level recovery.</p>`,
+          html: `<p>MapReduce's "wasteful" disk writes are insurance for a world where your tasks are routinely evicted. Change the eviction rate, and the right design changes. That's why Spark could keep more in memory on dedicated clusters. It's also why clusters built on spot instances still value task-level recovery.</p>`,
         },
         {
           type: "realworld",
@@ -354,13 +369,13 @@ DDIA.registerDeepDive("ch10", {
             {
               org: "The MapReduce vs. parallel DB debate",
               year: "2008–2010",
-              html: "<em>MapReduce: A major step backwards</em> (DeWitt and Stonebraker, blog post, January 2008). <em>A Comparison of Approaches to Large-Scale Data Analysis</em> (Pavlo et al., SIGMOD 2009) found parallel databases such as Vertica faster than Hadoop on most tasks but much slower to load. Dean and Ghemawat answered with <em>MapReduce: A Flexible Data Processing Tool</em> (CACM, January 2010).",
+              html: "DeWitt and Stonebraker wrote <em>MapReduce: A major step backwards</em> in a January 2008 blog post. Pavlo et al. then published <em>A Comparison of Approaches to Large-Scale Data Analysis</em> (SIGMOD 2009). It found parallel databases such as Vertica faster than Hadoop on most tasks, but much slower to load. Dean and Ghemawat answered with <em>MapReduce: A Flexible Data Processing Tool</em> (CACM, January 2010).",
             },
             {
               org: "Google Borg",
               year: "2015",
               tag: "priorities and preemption",
-              html: "The EuroSys 2015 paper <em>Large-scale cluster management at Google with Borg</em> describes production (latency-sensitive) and non-production (batch) work sharing the same machines, with lower-priority tasks preempted to free resources for higher-priority ones.",
+              html: "The EuroSys 2015 paper <em>Large-scale cluster management at Google with Borg</em> describes both kinds of work sharing the same machines. Production work is latency-sensitive, while non-production work is batch processing. Lower-priority tasks are preempted to free resources for higher-priority ones.",
             },
             {
               org: "Facebook Hive",
@@ -373,7 +388,7 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Kubernetes added pod priority and preemption (GA in 1.14, 2019), and Spark runs natively on Kubernetes (GA in Spark 3.1). Meanwhile the Hadoop vendor market consolidated: Cloudera and Hortonworks merged in January 2019, and HPE bought MapR's business the same year, as workloads moved to cloud object storage, cloud warehouses (Snowflake, BigQuery) and "lakehouses" (Spark or Trino over Iceberg or Delta tables). The data-lake idea won; HDFS, mostly, did not. And preemption came back as a product: AWS Spot Instances get a two-minute interruption notice and Google Cloud preemptible VMs 30 seconds (and at most 24 hours of runtime), so batch engines on cheap capacity still depend on task-level retry.</p>`,
+          html: `<p>Kubernetes added pod priority and preemption, which became GA in 1.14 in 2019. Spark also runs natively on Kubernetes, GA since Spark 3.1.</p><p>Meanwhile, the Hadoop vendor market consolidated. Cloudera and Hortonworks merged in January 2019, and HPE bought MapR's business the same year. Workloads moved to cloud object storage, cloud warehouses such as Snowflake and BigQuery, and "lakehouses" built with Spark or Trino over Iceberg or Delta tables. The data-lake idea won; HDFS mostly did not.</p><p>Preemption also came back as a product. AWS Spot Instances get a two-minute interruption notice. Google Cloud preemptible VMs get a 30-second interruption notice and at most 24 hours of runtime. Batch engines on cheap capacity still depend on task-level retry.</p>`,
         },
         {
           type: "tradeoffs",
@@ -395,11 +410,11 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Asked "why does MapReduce write intermediate data to disk?", don't stop at "fault tolerance". Explain the economics: tasks on shared clusters get preempted; with hundreds of tasks the chance that some task dies approaches 1, so recovery must be per task, and per-task recovery needs durable intermediate data. Then note that dataflow engines trade this for lineage-based recomputation, which pays off when failures are rare.</p>`,
+          html: `<p>When asked "why does MapReduce write intermediate data to disk?", interviewers want the economics, not just "fault tolerance". A good answer goes like this. Tasks on shared clusters get preempted. With hundreds of tasks, the chance that some task dies approaches 1. Recovery must therefore happen per task, and that needs durable intermediate data. Finish by noting that dataflow engines trade these disk writes for lineage-based recomputation. That trade pays off when failures are rare.</p>`,
         },
         {
           type: "quiz",
-          q: "A job has 200 tasks of 30 minutes each, and every running task has a 4% chance per hour of being preempted. Roughly how likely is it that at least one task is killed?",
+          q: "A job has 200 tasks of 30 minutes each. Every running task has a 4% chance per hour of being preempted. Roughly how likely is it that at least one task is killed?",
           options: [
             "About 2%: each task is exposed for only half an hour",
             "About 4%: that's the preemption rate",
@@ -418,38 +433,43 @@ DDIA.registerDeepDive("ch10", {
       kicker: "Dataflow engines",
       concepts: ["materialization-of-intermediate-state", "dataflow-engines", "lineage-recovery", "deterministic-operators", "narrow-wide-dependencies"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Chained MapReduce jobs repeatedly save and reload temporary data, even when only the next step needs it. Newer engines avoid those extra copies where they can and remember how to recreate data if a machine fails.</p>` },
         {
           type: "problem",
-          html: `<p>As the section on batch outputs noted, a recommendation workflow can be 50 to 100 chained MapReduce jobs. Each job writes its entire output to HDFS, replicated three times, only for the next job to read it straight back. Each job waits for the slowest task of the job before it. Many mappers do nothing but re-read a reducer's output and re-key it for the next shuffle, and every task starts a fresh JVM. For an iterative algorithm that loops dozens of times, this overhead dwarfs the useful work.</p>`,
+          html: `<p>As the section on batch outputs noted, a recommendation workflow can contain 50 to 100 chained MapReduce jobs. Each job writes its entire output to HDFS, replicated three times. The next job then reads it straight back.</p>
+<p>Each job also waits for the slowest task of the job before it. Many mappers only re-read a reducer's output and re-key it for the next shuffle. Every task starts a fresh JVM. For an iterative algorithm that loops dozens of times, this overhead dwarfs the useful work.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat the whole workflow as <strong>one job</strong>, a DAG of operators. Then the engine can pipeline data between steps, keep intermediate state in memory or on local disk, sort only where it's needed, and rebuild lost data by recomputing it from its recorded <strong>lineage</strong>.</p>`,
+          html: `<p>Treat the whole workflow as <strong>one job</strong>: a DAG of operators, or a graph of steps showing where data flows. The engine can then pipeline data between steps and keep intermediate state in memory or on local disk. It sorts only where needed. If data is lost, it recomputes that data from its recorded <strong>lineage</strong>, the history of how it was produced.</p>`,
         },
         {
           type: "text",
           html: `<h3>The price of materialization</h3>
-<p>Writing intermediate state out to files is called <strong>materialization</strong>. It's worth it when the output is a dataset other teams will reuse, and wasteful when the files exist only to feed the next job in the same workflow. Unix pipes take the opposite approach: they stream data through a small in-memory buffer and never materialize it. MapReduce's full materialization costs three things:</p>
+<p>Writing intermediate state out to files is called <strong>materialization</strong>. It's worth it when other teams will reuse the output dataset. It's wasteful when the files exist only to feed the next job in the same workflow. Unix pipes take the opposite approach. They stream data through a small in-memory buffer and never materialize it.</p>
+<p>MapReduce's full materialization has three costs:</p>
 <ol>
-<li><strong>Hard barriers.</strong> A job can start only when every task of the job before it has finished, so one straggler delays the whole chain.</li>
-<li><strong>Redundant mappers.</strong> A mapper often just reads back what a reducer wrote and prepares it for the next partition-and-sort, work the reducer could have done itself.</li>
-<li><strong>Replicated temporary data.</strong> Intermediate files get three HDFS replicas, overkill for data deleted an hour later.</li>
+<li><strong>Hard barriers.</strong> A job can start only when every task of the previous job has finished. One straggler delays the whole chain.</li>
+<li><strong>Redundant mappers.</strong> A mapper often just reads back what a reducer wrote and prepares it for the next partition-and-sort. The reducer could have done that work itself.</li>
+<li><strong>Replicated temporary data.</strong> Intermediate files get three HDFS replicas. That's overkill for data deleted an hour later.</li>
 </ol>`,
         },
         {
           type: "analogy",
-          html: `<p>MapReduce is a shell pipeline in which every command writes its full output to a temporary file, the file is photocopied three times for safety, and the next command can't start until the copying is done. A dataflow engine is the real pipe: data flows to the next stage as it's produced.</p>`,
+          html: `<p>MapReduce is like a shell pipeline where every command writes its full output to a temporary file. That file is photocopied three times for safety. The next command can't start until the copying is done. A dataflow engine is the real pipe: data flows to the next stage as it's produced.</p>`,
         },
         {
           type: "text",
           html: `<h3>Dataflow engines</h3>
-<p><strong>Spark</strong>, <strong>Tez</strong> and <strong>Flink</strong>, inspired by the research systems Dryad and Nephele, handle an entire workflow as one job. Like MapReduce, they call a user function one record at a time on a single thread per partition, and move data across the network between functions. Unlike MapReduce, those functions, called <strong>operators</strong>, can be wired into any DAG instead of strict map-then-reduce alternation. One operator's output reaches the next in one of three ways:</p>
+<p><strong>Spark</strong>, <strong>Tez</strong> and <strong>Flink</strong> handle an entire workflow as one job. They were inspired by the research systems Dryad and Nephele. Like MapReduce, they call a user function one record at a time. Each partition uses a single thread, and data moves across the network between functions.</p>
+<p>Unlike MapReduce, those functions, called <strong>operators</strong>, can be wired into any DAG. They don't have to follow strict map-then-reduce alternation. One operator's output reaches the next in one of three ways:</p>
 <ul>
-<li><strong>Repartition and sort</strong> by key, as MapReduce always does: needed for sort-merge joins and sort-based grouping.</li>
-<li><strong>Repartition without sorting</strong>: enough for partitioned hash joins and hash aggregation, since a hash table scrambles the order anyway.</li>
-<li><strong>Broadcast</strong> the same output to every partition: the small side of a broadcast hash join.</li>
+<li><strong>Repartition and sort</strong> by key, as MapReduce always does. Sort-merge joins and sort-based grouping need this.</li>
+<li><strong>Repartition without sorting</strong>. This is enough for partitioned hash joins and hash aggregation, since a hash table scrambles the order anyway.</li>
+<li><strong>Broadcast</strong> the same output to every partition. Use this for the small side of a broadcast hash join.</li>
 </ul>
-<p>Spark names the same split by dependency type. With a <strong>narrow dependency</strong> (map, filter, union, a join of inputs already partitioned the same way), each output partition reads a bounded set of input partitions, usually one, so chains of narrow operators are fused into a single task. A <strong>wide dependency</strong> (groupByKey, reduceByKey, repartition, a join of inputs that aren't co-partitioned) needs a shuffle, and every shuffle is a <strong>stage boundary</strong>.</p>`,
+<p>Spark names the same split by dependency type. Map, filter, union, and a join of inputs already partitioned the same way all have a <strong>narrow dependency</strong>. Each output partition reads a bounded set of input partitions, usually just one. So chains of narrow operators are fused into a single task.</p>
+<p>Operators such as groupByKey, reduceByKey, repartition, and a join of inputs that aren't co-partitioned have a <strong>wide dependency</strong>. That needs a shuffle, which moves records between partitions. Every shuffle is a <strong>stage boundary</strong>.</p>`,
         },
         {
           type: "diagram",
@@ -524,41 +544,49 @@ DDIA.registerDeepDive("ch10", {
 <line x1="210" y1="396" x2="234" y2="396" stroke-width="1.2" style="stroke: var(--viz-muted)"/>
 <text x="240" y="400" font-size="12">local: no exchange</text>
 </svg>`,
-          caption: "Top: three chained jobs write two intermediate outputs to HDFS, each replicated three times, and spend two whole map phases (dashed) re-reading them. Bottom: the same work as one DAG. Narrow steps are fused, only the aggregate and the global sort repartition data, only the sort needs sorted input, the small table is broadcast, and only the final output is replicated.",
+          caption: "Top: three chained jobs write two intermediate outputs to HDFS. Each output is replicated three times, and two whole map phases (dashed) re-read them. Bottom: the same work as one DAG. Narrow steps are fused. Only the aggregate and the global sort repartition data, and only the sort needs sorted input. The small table is broadcast, and only the final output is replicated.",
         },
         {
           type: "text",
           html: `<h3>What the whole-DAG view buys</h3>
 <ul>
 <li>Sorting happens only where an operator needs it, not after every map.</li>
-<li>No redundant map stages: work that doesn't change the partitioning is fused into the previous operator.</li>
-<li>The scheduler sees the whole DAG, so it can run a consumer on the same machine as its producer and hand data over in memory rather than across the network.</li>
+<li>No redundant map stages. Work that doesn't change the partitioning is fused into the previous operator.</li>
+<li>The scheduler sees the whole DAG. It can place a consumer on the same machine as its producer, so they exchange data in memory instead of across the network.</li>
 <li>Intermediate state stays in memory or on local disk. MapReduce already did this for map output; dataflow engines do it everywhere.</li>
 <li>Executor processes are reused across tasks instead of starting a JVM per task.</li>
 <li>Operators can start as soon as their input is ready, with one caveat.</li>
 </ul>
-<p>The caveat: Spark pipelines operators <em>within</em> a stage, but across a shuffle the child stage starts only after the parent stage has written all its shuffle files to local disk. Flink can stream records across an exchange (pipelined exchanges), and Tez can start consumers early with slow start. Pipelining across exchanges has a price at recovery time, though: with nothing materialized in between, a failure restarts every task connected to the failed one through pipelined exchanges (Flink calls this set a <strong>pipelined region</strong>), and with all-to-all shuffles that can be the whole job. That is why Flink's batch execution mode materializes data at shuffle boundaries by default and reruns only the affected stages, while its streaming mode restarts from checkpoints. Either way, most of the win over chained MapReduce comes from skipping replicated intermediate writes, redundant map stages and per-job start-up. Since the engines implement the same operators, Pig, Hive and Cascading workflows could move from MapReduce to Tez or Spark with a configuration change. Tez is a thin library that relies on YARN's shuffle service; Spark and Flink are large frameworks with their own network layer, scheduler and APIs.</p>
-<p>The visualization runs one workload, top URLs per country, through both kinds of engine on the same four machines plus a spare (illustrative minutes). The exchange switch compares Flink-style pipelining with Spark-style stage-by-stage execution; the toggles add a straggler, kill a machine and make one operator nondeterministic.</p>`,
+<p>The caveat: Spark pipelines operators <em>within</em> a stage, but not across a shuffle. There, the child stage starts only after the parent stage has written all its shuffle files to local disk. Flink can stream records across an exchange (the hand-off between stages) as they are produced, which it calls pipelined exchanges. Tez can start consumers early with slow start.</p>
+<p>Pipelining across exchanges costs you at recovery time. If nothing is materialized in between, a failure restarts every task connected to the failed one through pipelined exchanges. Flink calls this set a <strong>pipelined region</strong>. With all-to-all shuffles, that region can be the whole job.</p>
+<p>That's why Flink's batch execution mode materializes data at shuffle boundaries by default. It then reruns only the affected stages. Its streaming mode instead restarts from checkpoints.</p>
+<p>Either way, most of the win over chained MapReduce comes from three savings: no replicated intermediate writes, no redundant map stages and no per-job start-up. The engines also implement the same operators. So Pig, Hive and Cascading workflows could move from MapReduce to Tez or Spark with a configuration change.</p>
+<p>Tez is a thin library that relies on YARN's shuffle service. Spark and Flink are large frameworks with their own network layer, scheduler and APIs.</p>
+<p>The visualization runs one workload, top URLs per country, through both kinds of engine. Both use the same four machines plus a spare, with timings shown in illustrative minutes. The exchange switch compares Flink-style pipelining with Spark-style stage-by-stage execution. The toggles add a straggler, kill a machine and make one operator nondeterministic.</p>`,
         },
         {
           type: "viz",
           id: "ch10/materialize-vs-pipeline",
           title: "Materialize or pipeline?",
-          caption: "Try the defaults first: compare the finish times (44 vs 26 minutes) and the GB written to HDFS ×3 stat (MR 603 vs DF 3). Switch the exchange to Stage by stage and notice the dataflow engine only slows to 29 minutes. Then turn on Machine W2 dies: MapReduce reruns 2 tasks from job 1's output in HDFS, while the stage-by-stage engine recomputes only W2's partition from the original input. Switch back to Pipelined: nothing was kept between operators, so all 12 tasks restart. Finally return to Stage by stage, turn on Count operator is nondeterministic, and watch three finished top-k tasks get discarded. All times are illustrative.",
+          caption: "Try the defaults first. Compare the finish times (44 vs 26 minutes) and the GB written to HDFS ×3 stat (MR 603 vs DF 3). Switch the exchange to Stage by stage and notice that the dataflow engine only slows to 29 minutes. Then turn on Machine W2 dies. MapReduce reruns 2 tasks from job 1's output in HDFS. The stage-by-stage engine recomputes only W2's partition from the original input. Switch back to Pipelined. Nothing was kept between operators, so all 12 tasks restart. Finally return to Stage by stage and turn on Count operator is nondeterministic. Watch three finished top-k tasks get discarded. All times are illustrative.",
         },
         {
           type: "text",
           html: `<h3>Fault tolerance without materialization</h3>
-<p>The visualization shows the bargain: skipping materialization makes the happy path fast and recovery expensive. When a machine dies, the intermediate data it held is gone, so the engine rebuilds it from an earlier stage that is still available or, in the worst case, from the original input on HDFS. That requires knowing how every piece of data was produced. Spark's resilient distributed datasets (RDDs) record this <strong>lineage</strong>: which input partitions and operators produced each partition. A partition lost behind narrow dependencies is recomputed from its parent partition alone; lost shuffle output makes the parent stage's missing map tasks run again (Spark sees a fetch failure and resubmits them). Flink's batch mode similarly backtracks to the latest stage whose output still exists; its streaming mode instead restores periodic checkpoints of operator state.</p>
-<p>Recomputation is safe only if it reproduces the same data. If the recomputed partition differs from the lost one and downstream operators already consumed the old version, the two contradict each other, so the engine must kill and rerun that downstream work too. Operators therefore need to be <strong>deterministic</strong>: same input, same output.</p>
-<p>Recomputing isn't always the right call. If intermediate data is much smaller than its source, or expensive to compute, materializing it is cheaper, and long lineage chains in iterative jobs are checkpointed periodically for the same reason. Pipelining has a limit too: a sort can't emit anything until it has seen its last input record, which might have the smallest key, so sorting operators must accumulate state. Everything else can stream.</p>
-<p>Some things stay the same. Final outputs are still written durably, usually to the distributed filesystem; inputs are still immutable; outputs are still replaced wholesale. All the savings are in the intermediate state. And Spark is not "in-memory only": shuffle output goes to local disk, as MapReduce's map output does, caching is opt-in, and data spills to disk when memory runs short.</p>`,
+<p>The visualization shows the bargain. Skipping materialization makes the happy path fast and recovery expensive. When a machine dies, the intermediate data it held is gone. The engine rebuilds it from an earlier stage that is still available. In the worst case, it starts again from the original input on HDFS.</p>
+<p>This requires knowing how every piece of data was produced. Spark's resilient distributed datasets (RDDs) record that history as <strong>lineage</strong>. For each partition, lineage lists the input partitions and operators that produced it.</p>
+<p>A partition lost behind narrow dependencies is recomputed from its parent partition alone. If shuffle output is lost, the parent stage's missing map tasks run again. Spark sees a fetch failure and resubmits those tasks. Flink's batch mode similarly backtracks to the latest stage whose output still exists. Its streaming mode instead restores periodic checkpoints of operator state.</p>
+<p>Recomputation is safe only if it reproduces the same data. Suppose the new partition differs from the lost one, but downstream operators already consumed the old version. The two versions now contradict each other. The engine must kill and rerun that downstream work too. Operators therefore need to be <strong>deterministic</strong>: same input, same output.</p>
+<p>Recomputing isn't always the right call. Materializing is cheaper when intermediate data is much smaller than its source or expensive to compute. That's also why long lineage chains in iterative jobs are checkpointed periodically.</p>
+<p>Pipelining has a limit too. A sort can't emit anything until it has seen its last input record. That last record might have the smallest key. Sorting operators must therefore accumulate state. Everything else can stream.</p>
+<p>Some things stay the same. Final outputs are still written durably, usually to the distributed filesystem. Inputs are still immutable, and outputs are still replaced wholesale. All the savings are in the intermediate state.</p>
+<p>Spark is not "in-memory only" either. Shuffle output goes to local disk, just as MapReduce's map output does. Caching is opt-in, and data spills to disk when memory runs short.</p>`,
         },
         {
           type: "callout",
           tone: "warning",
           title: "Nondeterminism creeps in silently",
-          html: `<p>Iterating over a hash map, sampling with an unseeded random generator, calling <code>now()</code>, or reading from an external service inside a transformation: any of these can make a recomputed partition differ from the original and corrupt results after a machine failure. Seed randomness per partition, sort before anything order-dependent, and pass timestamps in as parameters.</p>`,
+          html: `<p>Nondeterminism can hide in ordinary code. Iterating over a hash map can do it. So can sampling with an unseeded random generator, calling <code>now()</code>, or reading from an external service inside a transformation. After a machine failure, the recomputed partition may differ from the original and corrupt results.</p><p>Seed randomness per partition. Sort before anything order-dependent, and pass timestamps in as parameters.</p>`,
         },
         {
           type: "realworld",
@@ -567,34 +595,34 @@ DDIA.registerDeepDive("ch10", {
               org: "Apache Spark: the RDD paper",
               year: "2012",
               tag: "lineage",
-              html: "<em>Resilient Distributed Datasets</em> (NSDI 2012) introduced lineage-based recovery: lost partitions are recomputed from the transformations that produced them instead of being replicated up front. The paper reports up to 20× speedups over Hadoop for iterative applications.",
+              html: "<em>Resilient Distributed Datasets</em> (NSDI 2012) introduced lineage-based recovery. It recomputes lost partitions from the transformations that produced them, instead of replicating the partitions up front. The paper reports up to 20× speedups over Hadoop for iterative applications.",
             },
             {
               org: "Databricks: Sort Benchmark",
               year: "2014",
-              html: "Spark sorted 100 TB in 23 minutes on 206 EC2 machines, against the previous Hadoop MapReduce record of 72 minutes on 2,100 machines: about 3× faster on a tenth of the machines. It tied for the 2014 Daytona GraySort record.",
+              html: "Spark sorted 100 TB in 23 minutes on 206 EC2 machines. The previous Hadoop MapReduce record was 72 minutes on 2,100 machines. Spark was about 3× faster on a tenth of the machines. It tied for the 2014 Daytona GraySort record.",
             },
             {
               org: "Apache Hive on Tez",
               tag: "same query, new engine",
-              html: "For years Hive's engine was a setting (<code>hive.execution.engine</code> = <code>mr</code>, <code>tez</code> or <code>spark</code>), so the same HiveQL moved from MapReduce to a dataflow engine without rewriting. Newer Hive releases focus on Tez: Hive-on-Spark was removed in Hive 4 and the MapReduce engine is deprecated.",
+              html: "For years, Hive's engine was controlled by a setting: <code>hive.execution.engine</code> = <code>mr</code>, <code>tez</code> or <code>spark</code>. The same HiveQL moved from MapReduce to a dataflow engine without rewriting. Newer Hive releases focus on Tez. Hive-on-Spark was removed in Hive 4, and the MapReduce engine is deprecated.",
             },
             {
               org: "Apache Spark: SPARK-23207",
               tag: "nondeterminism bug",
-              html: "A correctness bug: <code>repartition()</code> assigns rows round-robin, so its output depends on input order, and after a shuffle fetch failure the retried tasks could produce duplicated or missing rows. The fix made the partitioning deterministic by sorting first; later releases also track indeterminate stages and rerun everything downstream of them on retry.",
+              html: "This correctness bug came from <code>repartition()</code>, which assigns rows round-robin. Its output therefore depends on input order. After a shuffle fetch failure, retried tasks could produce duplicated or missing rows. The fix made partitioning deterministic by sorting first. Later releases also track indeterminate stages and rerun everything downstream of them on retry.",
             },
             {
               org: "Google Cloud Dataflow and Apache Beam",
               year: "2014",
-              html: "Google's internal successors to MapReduce (FlumeJava, MillWheel) became Cloud Dataflow, announced in 2014, when Google said it had largely moved on from MapReduce internally. Its SDK became Apache Beam in 2016.",
+              html: "Google's internal successors to MapReduce, FlumeJava and MillWheel, became Cloud Dataflow in 2014. At the announcement, Google said it had largely moved on from MapReduce internally. Its SDK became Apache Beam in 2016.",
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>The shuffle became a service of its own. LinkedIn's push-based shuffle (Magnet, VLDB 2020) ships in Spark 3.2, and remote shuffle services such as Apache Celeborn and Apache Uniffle keep shuffle data off executors, so losing a machine doesn't lose its shuffle files. Spark's adaptive query execution (added in 3.0, on by default since 3.2) treats each materialized shuffle as a natural point to re-optimize: the barrier MapReduce paid for becomes the moment to re-plan with real statistics.</p>`,
+          html: `<p>The shuffle became a service of its own. LinkedIn's push-based shuffle, Magnet (VLDB 2020), ships in Spark 3.2. Remote shuffle services such as Apache Celeborn and Apache Uniffle keep shuffle data off executors. Losing a machine then doesn't lose its shuffle files.</p><p>Spark's adaptive query execution treats each materialized shuffle as a natural point to re-optimize. It was added in 3.0 and has been on by default since 3.2. The barrier MapReduce paid for becomes a chance to re-plan with real statistics.</p>`,
         },
         {
           type: "tradeoffs",
@@ -616,19 +644,19 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>For "why is Spark faster than MapReduce?", give mechanisms, not slogans: no replicated materialization between stages, DAG-wide planning (operator fusion, sorting only where needed), executor reuse, pipelining within stages, and opt-in caching for iteration. Then show depth with the cost side: recovery by lineage recomputation, and the determinism it requires. Saying "because Spark is in-memory" without these qualifications is a red flag.</p>`,
+          html: `<p>For "why is Spark faster than MapReduce?", interviewers want mechanisms, not slogans. A good answer goes like this. There is no replicated materialization between stages. DAG-wide planning fuses operators and sorts only where needed. Executors are reused, operators are pipelined within a stage, and opt-in caching helps iteration. Then give the cost: recovery recomputes data from its lineage, which requires deterministic operators. Saying "because Spark is in-memory" without these qualifications is a red flag.</p>`,
         },
         {
           type: "quiz",
-          q: "A Spark stage samples 10% of rows using an unseeded random number generator. A machine dies after some downstream tasks have already consumed part of that stage's output. What is the risk, and what is the fix?",
+          q: "A Spark stage samples 10% of rows using an unseeded random number generator. Then a machine dies, after some downstream tasks have already consumed part of that stage's output. What is the risk, and what is the fix?",
           options: [
             "No risk: lineage recomputation reproduces exactly the rows that were lost",
-            "The recomputed partition can hold a different sample than the one downstream tasks already used, so results become inconsistent; seed the generator deterministically per partition, or checkpoint the sampled data",
+            "The recomputed partition can hold a different sample from the one downstream tasks already used, so results become inconsistent. Seed the generator deterministically per partition, or checkpoint the sampled data",
             "Spark refuses to recompute operators that use randomness, so the job fails",
             "Only a slower job: Spark restarts the whole application from the beginning",
           ],
           answer: 1,
-          explain: "Lineage replays the operator, not its past output. An unseeded generator draws a different sample on the rerun, so downstream work built on the old sample now disagrees with the new data: the engine must rerun that work, or the results are silently corrupted. That's why the first option is tempting but wrong. Spark doesn't inspect your code for randomness, and it recomputes only the lost partitions and what depends on them, not the whole application.",
+          explain: "Lineage replays the operator, not its past output. An unseeded generator draws a different sample on the rerun. Downstream work built on the old sample now disagrees with the new data. The engine must rerun that work, or the results are silently corrupted. That's why the first option is tempting but wrong. Spark doesn't inspect your code for randomness. It recomputes only the lost partitions and what depends on them, not the whole application.",
         },
       ],
     },
@@ -639,19 +667,24 @@ DDIA.registerDeepDive("ch10", {
       kicker: "Iterative processing",
       concepts: ["iterative-graph-processing"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Ranking web pages means passing scores along links dozens of times, and rereading every link each round wastes work when little has changed. Pregel keeps each page's state in memory and lets pages message each other in rounds, so quiet parts do no work.</p>` },
         {
           type: "problem",
-          html: `<p>PageRank needs dozens of passes over the web graph, each pushing every page's score along its outgoing links. Plain MapReduce has no loops, so an external driver launches one complete job per iteration. Every job reads the <em>entire</em> graph from HDFS and writes out a whole new copy, even if only a handful of vertices changed since the last round. Thirty iterations means thirty full read-and-write cycles over a graph that may have billions of edges.</p>`,
+          html: `<p>PageRank needs dozens of passes over the web graph. Each pass pushes every page's score along its outgoing links. Plain MapReduce has no loops, so an external driver launches one complete job per iteration.</p>
+<p>Every job reads the <em>entire</em> graph from HDFS and writes out a whole new copy, even if only a handful of vertices changed since the last round. Thirty iterations mean thirty full read-and-write cycles over a graph that may have billions of edges.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Keep each vertex's state in memory across iterations, and let vertices exchange <strong>messages</strong> along edges in synchronized rounds called <strong>supersteps</strong>. The framework handles partitioning, message delivery, the barrier between rounds and checkpoints. This is the Pregel, or bulk synchronous parallel (BSP), model.</p>`,
+          html: `<p>A vertex is one point in the graph, such as a web page. Keep each vertex's state in memory across iterations. Let vertices exchange <strong>messages</strong> along edges in synchronized rounds called <strong>supersteps</strong>.</p>
+<p>The framework handles partitioning, message delivery, the barrier between rounds and checkpoints. This is the Pregel, or bulk synchronous parallel (BSP), model.</p>`,
         },
         {
           type: "text",
           html: `<h3>Batch processing over graphs</h3>
-<p>The graph databases of Chapter 2 answer questions about a few vertices at a time, such as "who are Lucy's friends?" <strong>Batch graph processing</strong> instead analyzes the whole graph offline: ranking pages, recommending connections, finding connected components. The best-known example is PageRank (Brin and Page, 1998), which estimates a page's importance from the pages that link to it; it was one of the inputs to Google's search ranking.</p>
-<p>Many graph algorithms share a shape: join each vertex with its neighbors, propagate some information, and repeat until a condition holds, such as no edges left to follow or changes below a threshold. Chapter 2's transitive closure (every location within North America, found by following "within" edges) is one example. On MapReduce you run such an algorithm as a loop <em>around</em> the framework: a scheduler runs one batch job for one step, checks the completion condition, and if it isn't met, runs the job again. That works, but each step rereads and rewrites the entire dataset.</p>`,
+<p>The graph databases of Chapter 2 answer questions about a few vertices at a time, such as "who are Lucy's friends?" <strong>Batch graph processing</strong> instead analyzes the whole graph offline. It can rank pages, recommend connections and find connected components.</p>
+<p>The best-known example is PageRank (Brin and Page, 1998). It estimates a page's importance from the pages that link to it. It was one of the inputs to Google's search ranking.</p>
+<p>Many graph algorithms share a shape. Join each vertex with its neighbors and propagate some information. Then repeat until a condition holds. You might stop when no edges are left to follow, or when changes fall below a threshold.</p>
+<p>Chapter 2's transitive closure is one example. It finds every location within North America by following "within" edges. On MapReduce, you run such an algorithm as a loop <em>around</em> the framework. A scheduler runs one batch job for one step and checks the completion condition. If it isn't met, the scheduler runs the job again. That works, but each step rereads and rewrites the entire dataset.</p>`,
         },
         {
           type: "callout",
@@ -662,8 +695,11 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "text",
           html: `<h3>The Pregel model</h3>
-<p>Leslie Valiant described the <strong>bulk synchronous parallel</strong> model in 1990. Google's Pregel paper (2010) popularized it for graphs, and Apache Giraph, Spark's GraphX and Flink's Gelly implement it. In each superstep the framework calls your function once for every active vertex, passing in the messages sent to that vertex during the previous superstep. The vertex updates its own state, sends messages (usually along its edges) and may vote to halt.</p>
-<p>That resembles MapReduce, where mappers "send messages" to reducers by key, with one crucial difference: a vertex <strong>remembers</strong> its state in memory between supersteps, so it only processes new messages, and parts of the graph that receive none do no work. It also resembles the actor model with vertices as actors, except that vertex state and messages are fault-tolerant and durable, and communication happens in fixed rounds: a message sent in superstep n is delivered in superstep n + 1, a timing guarantee actors don't give. The visualization below runs PageRank this way on eight pages split across two workers.</p>`,
+<p>Leslie Valiant described the <strong>bulk synchronous parallel</strong> model in 1990. Google's Pregel paper (2010) popularized it for graphs. Apache Giraph, Spark's GraphX and Flink's Gelly implement it.</p>
+<p>In each superstep, the framework calls your function once for every active vertex. It passes in the messages sent to that vertex during the previous superstep. The vertex updates its own state and sends messages, usually along its edges. It may also vote to halt.</p>
+<p>This resembles MapReduce, where mappers "send messages" to reducers by key. But there's one difference that matters. A vertex <strong>remembers</strong> its state in memory between supersteps, so it only processes new messages. Parts of the graph that receive no messages do no work.</p>
+<p>It also resembles the actor model, with vertices as actors. The difference is that vertex state and messages are fault-tolerant and durable. Communication also happens in fixed rounds. A message sent in superstep n is delivered in superstep n + 1. Actors don't give that timing guarantee.</p>
+<p>The visualization below runs PageRank this way on eight pages split across two workers.</p>`,
         },
         {
           type: "steps",
@@ -681,15 +717,22 @@ DDIA.registerDeepDive("ch10", {
           type: "viz",
           id: "ch10/pregel-pagerank",
           title: "PageRank, one superstep at a time",
-          caption: "Try Step superstep a few times and watch ranks flow along the links: A, with five incoming links, grows, while H, with none, drops to the 0.15/8 baseline (0.019). Switch Partitioning to Link-aware and notice cross-worker messages fall from 11 to 5 per superstep while the final ranks stay identical. Then run with a checkpoint every 2 supersteps, crash worker 2, and compare how many supersteps are redone with checkpoints Off.",
+          caption: "Try Step superstep a few times and watch ranks flow along the links. A has five incoming links and grows. H has none and drops to the 0.15/8 baseline (0.019). Switch Partitioning to Link-aware and notice that cross-worker messages fall from 11 to 5 per superstep, while the final ranks stay identical. Then run with a checkpoint every 2 supersteps and crash worker 2. Compare how many supersteps are redone with checkpoints Off.",
         },
         {
           type: "text",
-          html: `<p>Two lessons from the visualization generalize. Partitioning changes cost, not correctness: the ranks are identical under both placements, but hash placement sends most messages across the network. And convergence is a global question. A vertex's vote to halt is purely local, and any incoming message wakes it, so testing "the largest change anywhere is below 0.001" needs an <strong>aggregator</strong>, a global value every vertex can read in the next superstep. The Pregel paper's PageRank example sidesteps the question by running exactly 30 supersteps. Pregel also offers <strong>combiners</strong>, which merge messages bound for the same vertex before they cross the network; that's valid for PageRank because incoming shares are simply added. (Real PageRank must also handle pages without outgoing links, which would leak rank; the demo graph has none.)</p>
+          html: `<p>Two lessons from the visualization apply more broadly. First, partitioning changes cost, not correctness. The ranks are identical under both placements, but hash placement sends most messages across the network.</p>
+<p>Second, convergence is a global question. A vertex's vote to halt is purely local, and any incoming message wakes it. Testing "the largest change anywhere is below 0.001" therefore needs an <strong>aggregator</strong>. This is a global value that every vertex can read in the next superstep. The Pregel paper's PageRank example sidesteps the question by running exactly 30 supersteps.</p>
+<p>Pregel also has <strong>combiners</strong>. They merge messages bound for the same vertex before those messages cross the network. That's valid for PageRank because incoming shares are simply added. Real PageRank must also handle pages without outgoing links, which would leak rank. The demo graph has none.</p>
 <h3>Fault tolerance</h3>
-<p>Because vertices never read each other's state and talk only through messages, the framework can send messages in batches, and the only waiting happens at the barrier between supersteps. Even though the underlying network can lose, repeat or hold up packets, Pregel promises that every message is handled exactly once by the vertex it was sent to, in the next superstep. Recovery is coarse: at the end of a superstep, the framework periodically checkpoints every vertex's state to durable storage. When a worker fails, the whole graph rolls back to the last checkpoint and recomputes from there; if the algorithm is deterministic and messages are logged, only the lost partition needs recovering. Frequent checkpoints cost I/O on every run; rare ones throw away more work per crash.</p>
+<p>Vertices never read each other's state, and they talk only through messages. The framework can therefore send messages in batches. The only waiting happens at the barrier between supersteps.</p>
+<p>The underlying network can lose, repeat or hold up packets. Even so, Pregel promises that every message is handled exactly once by the vertex it was sent to, in the next superstep.</p>
+<p>Recovery is coarse. At the end of a superstep, the framework periodically checkpoints every vertex's state to durable storage. When a worker fails, the whole graph rolls back to the last checkpoint and recomputes from there. If the algorithm is deterministic and messages are logged, only the lost partition needs recovering.</p>
+<p>Frequent checkpoints cost I/O on every run. Rare ones throw away more work per crash.</p>
 <h3>Parallel execution, and when not to bother</h3>
-<p>Vertices are addressed by ID, and the framework decides where each lives, usually by hashing the ID, because finding a partitioning that keeps related vertices together is hard. So many messages cross machines, and message traffic can exceed the size of the graph itself. That overhead is real: when the whole graph fits in one machine's RAM, a single-machine program, sometimes even a single-threaded one, often outruns a distributed framework. If it fits on one machine's disks, systems such as GraphChi can process it there. Distribute only when you must.</p>`,
+<p>Vertices are addressed by ID, and the framework decides where each one lives. It usually just hashes the ID, because finding a partitioning that keeps related vertices together is hard.</p>
+<p>Many messages therefore cross machines. Message traffic can even exceed the size of the graph itself. That overhead is real. When the whole graph fits in one machine's RAM, a single-machine program often outruns a distributed framework. Sometimes even a single-threaded program wins.</p>
+<p>If the graph fits on one machine's disks, systems such as GraphChi can process it there. Distribute only when you must.</p>`,
         },
         {
           type: "realworld",
@@ -698,7 +741,7 @@ DDIA.registerDeepDive("ch10", {
               org: "Google Pregel",
               year: "2010",
               tag: "vertex-centric",
-              html: "<em>Pregel: A System for Large-Scale Graph Processing</em> (SIGMOD 2010) introduced the superstep model with vote-to-halt, combiners, aggregators and checkpoint-based recovery. The name honors the river Pregel, crossed by Euler's Seven Bridges of Königsberg.",
+              html: "<em>Pregel: A System for Large-Scale Graph Processing</em> (SIGMOD 2010) introduced the superstep model. It included vote-to-halt, combiners, aggregators and checkpoint-based recovery. The name honors the river Pregel, crossed by Euler's Seven Bridges of Königsberg.",
             },
             {
               org: "Facebook and Apache Giraph",
@@ -710,13 +753,13 @@ DDIA.registerDeepDive("ch10", {
               org: "Twitter's Who to Follow",
               year: "2013",
               tag: "one big machine",
-              html: "Twitter's first Who-to-Follow service (described at WWW 2013) deliberately kept the entire follow graph in memory on a single server, using its Cassovary library, instead of running a distributed graph system on Hadoop.",
+              html: "Twitter's first Who-to-Follow service, described at WWW 2013, kept the entire follow graph in memory on one server. It used the Cassovary library. This was a deliberate choice, instead of running a distributed graph system on Hadoop.",
             },
             {
               org: "Scalability! But at what COST?",
               year: "2015",
               tag: "single thread vs cluster",
-              html: "McSherry, Isard and Murray (HotOS 2015) showed single-threaded laptop implementations of PageRank and connected components matching or beating published results from distributed graph systems running on many cores, and proposed COST: the cluster size needed to beat one thread.",
+              html: "McSherry, Isard and Murray (HotOS 2015) tested PageRank and connected components on a single laptop thread. These implementations matched or beat published results from distributed graph systems running on many cores. The authors proposed COST: the cluster size needed to beat one thread.",
             },
           ],
         },
@@ -740,14 +783,14 @@ DDIA.registerDeepDive("ch10", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>For "compute PageRank on a huge graph", first ask whether it fits on one machine: adjacency lists for billions of edges can fit in a large server's RAM. If not, describe Pregel-style supersteps (GraphX, Giraph) with partitioning that keeps related vertices together, combiners that pre-sum messages per destination, and checkpoints every few supersteps. Then mention the convergence test (an aggregator or a fixed superstep count) and how dangling pages are handled.</p>`,
+          html: `<p>For "compute PageRank on a huge graph", interviewers first want you to check whether distribution is necessary. A good answer goes like this. Ask whether the graph fits on one machine; adjacency lists for billions of edges can fit in a large server's RAM. If not, describe Pregel-style supersteps with GraphX or Giraph. Partition to keep related vertices together, use combiners to pre-sum messages per destination, and checkpoint every few supersteps. Finish with the convergence test, using an aggregator or a fixed superstep count, and explain how dangling pages are handled.</p>`,
         },
         {
           type: "quiz",
           q: "Why does a Pregel job wait at a barrier until every worker has finished superstep n before any vertex starts superstep n + 1?",
           options: [
             "To save memory by running only one worker at a time",
-            "So that in superstep n + 1 every vertex sees exactly the messages sent to it in superstep n, which makes results independent of timing and gives a consistent point to checkpoint",
+            "So that in superstep n + 1 every vertex sees exactly the messages sent to it in superstep n. This makes results independent of timing and gives a consistent point to checkpoint",
             "Because the network is synchronous, so messages can only be delivered at fixed intervals",
             "To move vertices between workers and rebalance load after every superstep",
           ],
@@ -763,13 +806,16 @@ DDIA.registerDeepDive("ch10", {
       kicker: "Convergence",
       concepts: ["high-level-apis", "vectorized-execution"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Hand-coding every step takes pages of code and hides from the engine what your code really needs. Describe the result you want, so the engine can skip unneeded data and pick how to run the job, and use custom code only for the rest.</p>` },
         {
           type: "problem",
-          html: `<p>A join in raw MapReduce takes pages of code: tagging mappers, a composite key with a custom partitioner and grouping comparator for the secondary sort, a reducer that relies on the profile record arriving first, and a second job to aggregate. You also choose the join algorithm yourself, so when the "small" table quietly grows, your hand-coded broadcast join starts running out of memory. And because map and reduce functions are opaque callbacks, the engine can't see that you use two of fifty columns, or that the first line of your mapper throws away 99% of rows. It reads everything and calls your function on every record. Productivity and performance both suffer.</p>`,
+          html: `<p>A join in raw MapReduce takes pages of code. You need tagging mappers and a composite key. You also need a custom partitioner and grouping comparator for the secondary sort. The reducer relies on the profile record arriving first, and a second job aggregates the result.</p>
+<p>You choose the join algorithm yourself, too. When the "small" table quietly grows, your hand-coded broadcast join starts running out of memory.</p>
+<p>And map and reduce functions are opaque callbacks: the engine can't see what they do. It can't tell that you use only two of fifty columns. It can't see that the first line of your mapper throws away 99% of rows. So it reads everything and calls your function on every record. Productivity and performance both suffer.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Express jobs with relational-style operators (join, group, filter, aggregate) so an <strong>optimizer</strong> can choose algorithms and push work down into storage, while keeping escape hatches for arbitrary code. That is what made batch frameworks and MPP databases converge.</p>`,
+          html: `<p>Express jobs with relational-style operators: join, group, filter and aggregate. An <strong>optimizer</strong> can then choose algorithms and push work down into storage. Keep escape hatches for arbitrary code too. That is what made batch frameworks and MPP databases converge.</p>`,
         },
         {
           type: "code",
@@ -815,9 +861,12 @@ clicks = (spark.table("events")
         {
           type: "text",
           html: `<h3>From hand-written jobs to high-level languages</h3>
-<p>Programming MapReduce directly was laborious enough that higher-level layers appeared almost at once: Hive (SQL), Pig (Pig Latin), Cascading and Crunch. Spark and Flink ship their own high-level dataflow APIs, inspired by Google's FlumeJava. All of them are built from relational building blocks (join on a field, group by key, filter, aggregate), implemented underneath with exactly the join and grouping algorithms from earlier in this chapter. Because they describe <em>what</em> to compute rather than how, they are what let Hive and Pig jobs switch engines without being rewritten, as the dataflow section described. They also made interactive work possible: in a Spark shell or notebook you write a step, run it, look at the output and refine, much like building a Unix pipeline one command at a time.</p>
+<p>Programming MapReduce directly was laborious, so higher-level layers appeared almost at once. Hive provided SQL and Pig provided Pig Latin. Cascading and Crunch appeared too. Spark and Flink ship their own high-level dataflow APIs, inspired by Google's FlumeJava.</p>
+<p>All of them use relational building blocks: join on a field, group by key, filter and aggregate. Underneath, they use exactly the join and grouping algorithms from earlier in this chapter.</p>
+<p>These APIs describe <em>what</em> to compute rather than how. That's what let Hive and Pig jobs switch engines without being rewritten, as the dataflow section described. They also made interactive work possible. In a Spark shell or notebook, you write a step, run it, inspect the output and refine it. It's much like building a Unix pipeline one command at a time.</p>
 <h3>Declarative joins let the optimizer choose</h3>
-<p>Once a join is declared rather than coded, the engine can pick the algorithm (broadcast, partitioned hash or sort-merge) and the join <strong>order</strong> that keeps intermediate data small, using statistics about the inputs. Hive, Spark and Flink all have cost-based optimizers. You no longer need to memorize which join suits which data: this is Chapter 2's argument for declarative queries, applied to batch jobs. Spark, for example, broadcasts a join input automatically when it estimates its size at under 10 MB (<code>spark.sql.autoBroadcastJoinThreshold</code>).</p>`,
+<p>When you declare a join instead of coding it, the engine can use input statistics to guide its choices. It can pick the algorithm: broadcast, partitioned hash or sort-merge. It can also choose the join <strong>order</strong> that keeps intermediate data small. Hive, Spark and Flink all have cost-based optimizers.</p>
+<p>You no longer need to memorize which join suits which data. This is Chapter 2's argument for declarative queries, applied to batch jobs. Spark, for example, automatically broadcasts a join input when it estimates its size at under 10 MB. The setting is <code>spark.sql.autoBroadcastJoinThreshold</code>.</p>`,
         },
         {
           type: "diagram",
@@ -860,11 +909,15 @@ clicks = (spark.table("events")
         {
           type: "text",
           html: `<h3>Not fully declarative, on purpose</h3>
-<p>MapReduce's heritage is the function callback, and that freedom matters: a user-defined function (UDF) can call any library for parsing, natural-language processing, image analysis or numerical work. For a long time this set batch frameworks apart from MPP databases, whose UDFs were awkward to write and poorly integrated with package managers such as Maven, npm or RubyGems.</p>
-<p>But a callback that only filters rows or picks fields wastes effort: called once per record, it forces the engine to decode every column of every row. Expressed declaratively, the same logic lets the optimizer apply <strong>column pruning</strong> (read only the needed columns from a columnar format like Parquet or ORC, Chapter 3) and <strong>predicate pushdown</strong> (skip whole row groups whose min/max statistics rule out a match). It also opens the door to <strong>vectorized execution</strong>: processing a batch of values from one column in a tight, cache-friendly loop instead of making a function call per record. Some engines go further and generate code for each query: Spark generates JVM bytecode for whole stages, and Impala uses LLVM to generate native code.</p>
-<p>The practical lesson: opaque UDFs block all of this. In PySpark, a row-at-a-time Python UDF also ships every row between the JVM and a Python worker process; built-in functions, or Arrow-based pandas UDFs that work on whole batches, avoid most of that cost.</p>
+<p>MapReduce's heritage is the function callback, and that freedom matters. A user-defined function (UDF) is your own code plugged into the engine. It can call any library for parsing, natural-language processing, image analysis or numerical work.</p>
+<p>For a long time, this set batch frameworks apart from MPP databases. In those databases, UDFs were awkward to write and poorly integrated with package managers such as Maven, npm or RubyGems.</p>
+<p>But a callback that only filters rows or picks fields wastes effort. The engine calls it once per record, so it has to decode every column of every row.</p>
+<p>Express the same logic declaratively, and the optimizer can apply <strong>column pruning</strong>, which means reading only the needed columns from a columnar format like Parquet or ORC (Chapter 3). <strong>Predicate pushdown</strong> moves filters toward storage. The engine can then skip whole row groups whose min/max statistics rule out a match.</p>
+<p>It can also use <strong>vectorized execution</strong>. This processes a batch of values from one column in a tight, cache-friendly loop, instead of making a function call per record. Some engines go further and generate code for each query. Spark generates JVM bytecode for whole stages, and Impala uses LLVM to generate native code.</p>
+<p>The practical lesson is that opaque UDFs block all of this. In PySpark, a row-at-a-time Python UDF also ships every row between the JVM and a Python worker process. Built-in functions avoid most of that cost. So do Arrow-based pandas UDFs, which work on whole batches.</p>
 <h3>Convergence and specialization</h3>
-<p>The result: batch frameworks gained MPP-like performance while keeping the ability to run arbitrary code over arbitrary formats, and MPP databases became more programmable. Both are now best described as systems for storing and processing data. The same layering supports reusable libraries for common heavy algorithms: machine learning (Mahout on MapReduce, Spark and Flink; MADlib inside MPP databases such as Apache HAWQ), spatial k-nearest-neighbor search, and approximate string matching for genome analysis.</p>`,
+<p>Batch frameworks gained MPP-like performance while keeping the ability to run arbitrary code over arbitrary formats. Meanwhile, MPP databases became more programmable. Both are now best described as systems for storing and processing data.</p>
+<p>The same layering supports reusable libraries for common heavy algorithms. Machine-learning examples include Mahout on MapReduce, Spark and Flink, and MADlib inside MPP databases such as Apache HAWQ. Other examples are spatial k-nearest-neighbor search and approximate string matching for genome analysis.</p>`,
         },
         {
           type: "compare",
@@ -888,13 +941,13 @@ clicks = (spark.table("events")
             {
               org: "Yahoo! Pig and Facebook Hive",
               year: "2008",
-              html: "Pig Latin (SIGMOD 2008) came from Yahoo! Research; Hive came from Facebook and was open-sourced in 2008. Both compiled their languages into chains of MapReduce jobs and later gained Tez (and, for a while, Spark) back ends.",
+              html: "Pig Latin (SIGMOD 2008) came from Yahoo! Research. Hive came from Facebook and was open-sourced in 2008. Both compiled their languages into chains of MapReduce jobs. Both later gained Tez back ends, plus Spark back ends for a while.",
             },
             {
               org: "Spark SQL and Project Tungsten",
               year: "2015",
               tag: "Catalyst",
-              html: "Spark SQL (SIGMOD 2015) introduced the Catalyst optimizer, mostly rule-based at first, with predicate pushdown and column pruning into sources such as Parquet; a cost-based optimizer for join ordering arrived in Spark 2.2. Spark 2.0 (2016) added whole-stage code generation, compiling chains of operators into one generated function.",
+              html: "Spark SQL (SIGMOD 2015) introduced the Catalyst optimizer. It was mostly rule-based at first, with predicate pushdown and column pruning into sources such as Parquet. A cost-based optimizer for join ordering arrived in Spark 2.2. Spark 2.0 (2016) added whole-stage code generation. It compiles chains of operators into one generated function.",
             },
             {
               org: "Databricks Photon and Meta Velox",
@@ -907,7 +960,7 @@ clicks = (spark.table("events")
         {
           type: "callout",
           tone: "modern",
-          html: `<p>The convergence the book predicted happened. DataFrames and SQL are now the main Spark interface, and adaptive query execution re-optimizes plans at runtime. Columnar in-memory formats (Apache Arrow) and vectorized engines (Photon, Velox, DataFusion, DuckDB) are mainstream. Warehouses run user code: Snowflake supports Java and Python UDFs, and BigQuery supports JavaScript UDFs and remote functions. "Lakehouse" systems run SQL warehouses directly on open files, and Apache Beam (2016) offers one API for batch and streaming.</p>`,
+          html: `<p>The convergence the book predicted happened. DataFrames and SQL are now the main Spark interface. Adaptive query execution re-optimizes plans at runtime.</p><p>Columnar in-memory formats such as Apache Arrow are mainstream. So are vectorized engines such as Photon, Velox, DataFusion and DuckDB.</p><p>Warehouses run user code too. Snowflake supports Java and Python UDFs, and BigQuery supports JavaScript UDFs and remote functions. "Lakehouse" systems run SQL warehouses directly on open files. Apache Beam (2016) has one API for batch and streaming.</p>`,
         },
         {
           type: "tradeoffs",
@@ -929,14 +982,14 @@ clicks = (spark.table("events")
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Asked to speed up a slow Spark job, start at the plan (<code>EXPLAIN</code> or the SQL tab of the Spark UI): is the join a broadcast or a sort-merge? Is the filter pushed into the scan, and are only the needed columns read? Is one shuffle partition far larger than the rest (skew)? Are row-at-a-time Python UDFs blocking optimization? Working through that sequence shows you understand both the declarative layer and the physical algorithms underneath it.</p>`,
+          html: `<p>When asked to speed up a slow Spark job, interviewers want to see that you understand both the declarative layer and the physical algorithms underneath it. A good answer goes like this. Start with <code>EXPLAIN</code> or the SQL tab of the Spark UI. Is the join a broadcast or a sort-merge? Is the filter pushed into the scan, and are only the needed columns read? Check whether one shuffle partition is far larger than the rest, which signals skew. Then ask whether row-at-a-time Python UDFs are blocking optimization.</p>`,
         },
         {
           type: "quiz",
-          q: "Over the same Parquet files, why can Spark read far less data for df.filter(col('country') == 'NZ').select('url') than for rdd.filter(lambda r: r.country == 'NZ').map(lambda r: r.url)?",
+          q: "Two Spark jobs run over the same Parquet files. One uses df.filter(col('country') == 'NZ').select('url'). The other uses rdd.filter(lambda r: r.country == 'NZ').map(lambda r: r.url). Why can the first job read far less data?",
           options: [
             "Python lambdas are simply slower than Scala code",
-            "The DataFrame expression is declarative, so the optimizer sees which columns and predicates are used and pushes them into the Parquet reader (column pruning, skipping row groups by their statistics); a lambda is an opaque function that must be called on fully decoded rows",
+            "The DataFrame expression is declarative, so the optimizer sees which columns and filters are used. It can push those into the Parquet reader, pruning columns and skipping row groups by their statistics. A lambda is an opaque function, so it must be called on fully decoded rows",
             "RDDs cannot read Parquet files at all",
             "DataFrames always cache their data in memory first",
           ],
@@ -948,28 +1001,28 @@ clicks = (spark.table("events")
   ],
 
   takeaways: [
-    "<strong>A batch job is a pure function</strong> over a bounded, immutable input that produces derived output. That discipline is what makes retries, reruns, backfills and rollbacks safe.",
-    "<strong>MapReduce is <code>awk | sort | uniq -c</code> spread across a cluster.</strong> You write map and reduce; the framework partitions by key, sorts, moves every record to its reducer (the shuffle) and retries failed tasks.",
-    "<strong>A batch join brings records with the same key together.</strong> Reduce-side sort-merge joins work on anything but shuffle everything; broadcast, partitioned and merge joins skip the shuffle when you know the inputs' size, partitioning and sort order, and break when those assumptions turn out to be wrong.",
-    "<strong>A stage is only as fast as its slowest task.</strong> Speculative execution fixes slow machines, but hot keys must be split (salting, skewed joins, two-stage aggregation).",
-    "<strong>Publish results by building a new immutable dataset and switching readers to it atomically</strong>, never by writing into production databases from inside tasks. The old version is your undo button.",
-    "<strong>MapReduce's eager disk writes and task-level retries were priced for clusters where low-priority tasks are preempted constantly.</strong> Dataflow engines (Spark, Flink, Tez) plan the whole workflow as one DAG, skip replicated intermediate writes and redundant map stages, and pipeline where they can, paying instead with lineage recomputation that requires deterministic operators.",
-    "<strong>Iterative graph algorithms fit the Pregel model</strong>: vertex state in memory, message-passing supersteps with barriers and checkpoints. But if the graph fits on one machine, one machine is often faster.",
+    "<strong>A batch job is a pure function.</strong> It reads a bounded input that never changes and produces derived output. That discipline makes retries, reruns, backfills and rollbacks safe.",
+    "<strong>MapReduce is <code>awk | sort | uniq -c</code> spread across a cluster.</strong> You write map and reduce. The framework partitions by key and sorts the records. It moves every record to its reducer during the shuffle, and retries failed tasks.",
+    "<strong>A batch join brings records with the same key together.</strong> Reduce-side sort-merge joins work on anything, but shuffle everything. Broadcast, partitioned and merge joins skip the shuffle when you know the inputs' size, partitioning and sort order. Those joins break when the assumptions turn out to be wrong.",
+    "<strong>A stage is only as fast as its slowest task.</strong> Speculative execution fixes slow machines, but hot keys must be split with salting, skewed joins or two-stage aggregation.",
+    "<strong>Publish results by building a new immutable dataset and switching readers to it atomically.</strong> Never write into production databases from inside tasks. The old version is your undo button.",
+    "<strong>MapReduce's eager disk writes and task-level retries were priced for clusters where low-priority tasks are preempted constantly.</strong> Dataflow engines such as Spark, Flink and Tez plan the whole workflow as one DAG. They skip replicated intermediate writes and redundant map stages, and pipeline where they can. The cost is lineage recomputation, which requires deterministic operators.",
+    "<strong>Iterative graph algorithms fit the Pregel model.</strong> Vertex state stays in memory. Vertices pass messages in supersteps, with barriers and checkpoints. But if the graph fits on one machine, one machine is often faster.",
     "<strong>Declarative APIs let optimizers</strong> choose join algorithms, push filters and column selection into storage, and vectorize execution. Batch frameworks and MPP databases have converged into systems for storing and processing data.",
   ],
 
   connections: [
-    { to: "ch1", html: "Throughput versus response time. The job-level failure probability 1 − (1 − p)<sup>n</sup> is the same math as tail-latency amplification in fan-out requests." },
-    { to: "ch2", html: "MapReduce as a query mechanism inside document databases, schema-on-read behind data lakes, declarative queries that enable optimizers, and graph data models versus batch graph processing." },
-    { to: "ch3", html: "External merge sort, SSTables and LSM compaction are the same sorted-run-and-merge idea as the shuffle. Batch jobs build full-text indexes and fill column-oriented warehouses (Parquet, ORC)." },
-    { to: "ch4", html: "Batch inputs and outputs are files, so Avro and Parquet schemas and schema evolution govern how jobs evolve independently: dataflow through files." },
+    { to: "ch1", html: "Throughput versus response time. The job-level failure probability 1 − (1 − p)<sup>n</sup> uses the same math as tail-latency amplification in fan-out requests." },
+    { to: "ch2", html: "Some document databases use MapReduce as a query mechanism, and data lakes rely on schema-on-read. Declarative queries are what make optimizers possible. And Chapter 2's graph data models contrast with this chapter's batch graph processing." },
+    { to: "ch3", html: "External merge sort, SSTables and LSM compaction use the same sorted-run-and-merge idea as the shuffle. Batch jobs build full-text indexes and fill column-oriented warehouses using Parquet and ORC." },
+    { to: "ch4", html: "Batch inputs and outputs are files. Avro and Parquet schemas, together with schema evolution, let jobs evolve independently. This is dataflow through files." },
     { to: "ch5", html: "HDFS replicates blocks for durability. Read-only stores swapped in from batch output are a simple, conflict-free kind of replication." },
-    { to: "ch6", html: "Hash partitioning by key, hot spots and partition counts are exactly what the shuffle, skewed joins and bucketed map-side joins depend on." },
-    { to: "ch7", html: "A batch job's all-or-nothing output commit plays the role of atomicity, and immutable inputs remove most isolation problems." },
-    { to: "ch8", html: "Partial failure becomes routine at a thousand machines: task retries, stragglers, preemption, and the reason MapReduce writes to disk. Pregel's superstep barrier recovers a synchronous model on top of an asynchronous network." },
-    { to: "ch9", html: "HDFS NameNode high availability relies on an active/standby pair with ZooKeeper-based failover, the kind of coordination service Chapter 9 describes." },
-    { to: "ch11", html: "Stream processing is batch processing with an unbounded input. Change data capture feeds database snapshots into batch jobs, and Flink and Beam unify the two models." },
-    { to: "ch12", html: "Derived data, reprocessing history, lambda versus kappa architectures, unbundling databases into batch and stream components, and human fault tolerance through immutable inputs." },
+    { to: "ch6", html: "Hash partitioning by key, hot spots and partition counts are central here. The shuffle, skewed joins and bucketed map-side joins depend on them." },
+    { to: "ch7", html: "A batch job's all-or-nothing output commit plays the role of atomicity. Immutable inputs also remove most isolation problems." },
+    { to: "ch8", html: "At a thousand machines, partial failure becomes routine. Here it shows up as task retries, stragglers, preemption, and the reason MapReduce writes to disk. Pregel's superstep barrier recovers a synchronous model on top of an asynchronous network." },
+    { to: "ch9", html: "HDFS NameNode high availability uses an active/standby pair with ZooKeeper-based failover. Chapter 9 describes this kind of coordination service." },
+    { to: "ch11", html: "Stream processing is batch processing with an unbounded input. Change data capture feeds database snapshots into batch jobs. Flink and Beam unify the two models." },
+    { to: "ch12", html: "Chapter 12 covers derived data, reprocessing history, and lambda versus kappa architectures. It also covers unbundling databases into batch and stream components, and human fault tolerance through immutable inputs." },
   ],
 
   furtherReading: [

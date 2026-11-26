@@ -1,8 +1,11 @@
 // Chapter 9 deep dive, part 1 (hook + linearizability through Lamport timestamps).
 // Part 2 lives in ch9.deep2.js. Authoring guide: docs/AUTHORING.md
 DDIA.registerDeepDive("ch9", {
-  hook: `<p>Return one last time to GitHub's 43 seconds on 21 October 2018. <a href="#/ch5/learn/node-outages">Chapter 5</a> followed what happened to the data and <a href="#/ch8/learn/unreliable-networks">Chapter 8</a> what each server could know; the part left for this chapter is the agreement itself. GitHub's Raft-based failover tool, Orchestrator, did exactly what it was designed to do: the nodes that could still talk to each other agreed that the East Coast database primaries were unreachable and promoted replicas on the West Coast. Consensus worked, but only on the question it was asked, which was who should lead. The databases underneath replicated asynchronously, so nothing had ever agreed on the order of their writes. The East Coast primaries had accepted a brief window of writes that never reached the West, and the West then accepted writes the East had never seen: two histories of the same database, with no automatic rule for which order was the true one. GitHub chose data integrity over a fast recovery and ran degraded for <strong>24 hours and 11 minutes</strong> while it reconciled them.</p>
-<p>Every question in that outage is this chapter's subject. Who is the leader? Has a write really happened? In what order did things happen? Can a group of machines agree on anything at all while messages are lost and nodes pause? The answers come as three tools: <strong>linearizability</strong> (make many copies behave like one), <strong>ordering</strong> (causality, Lamport clocks and total order broadcast) and <strong>consensus</strong> (the limits of two-phase commit, how Raft and Paxos work, and the ZooKeeper and etcd services that package them).</p>`,
+  hook: `<p>Return one last time to GitHub's 43 seconds on 21 October 2018. <a href="#/ch5/learn/node-outages">Chapter 5</a> followed what happened to the data, and <a href="#/ch8/learn/unreliable-networks">Chapter 8</a> what each server could know. The part left for this chapter is the agreement itself.</p>
+<p>GitHub's Raft-based failover tool, Orchestrator, did exactly what it was designed to do. The nodes that could still talk to each other agreed that the East Coast database primaries were unreachable, and promoted replicas on the West Coast. Consensus worked, but only on the question it was asked, which was who should lead. The databases underneath replicated asynchronously, so nothing had ever agreed on the order of their writes.</p>
+<p>The East Coast primaries had accepted a brief window of writes that never reached the West. The West then accepted writes the East had never seen. That left two histories of the same database, with no automatic rule for which order was the true one. GitHub chose data integrity over a fast recovery and ran degraded for <strong>24 hours and 11 minutes</strong> while it reconciled them.</p>
+<p>Every question in that outage is this chapter's subject. Who is the leader? Has a write really happened? In what order did things happen? Can a group of machines agree on anything at all while messages are lost and nodes pause?</p>
+<p>The answers come as three tools. <strong>Linearizability</strong> makes many copies behave like one. <strong>Ordering</strong> covers causality, Lamport clocks and total order broadcast. <strong>Consensus</strong> covers the limits of two-phase commit, how Raft and Paxos work, and the ZooKeeper and etcd services that package them.</p>`,
   sections: [
     // ------------------------------------------------------------------
     {
@@ -12,23 +15,29 @@ DDIA.registerDeepDive("ch9", {
       concepts: ["linearizability", "serializability-vs-linearizability", "eventual-consistency"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Your data lives on several machines that don't always agree yet, so a friend can refresh and still see the photo you deleted. Linearizability makes them act like one copy: once anyone sees a change, nobody who looks later sees the old version.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>You delete an embarrassing photo and the app says <em>Deleted</em>. You text a friend "it's gone"; they refresh, and the photo is still there. Nothing crashed. Their request simply landed on a replica that hadn't applied your delete yet, and the database had only ever promised <strong>eventual consistency</strong>.</p>
-<p>Application code is written as if each value lived in one variable in one place, so bugs like this surface only under replication lag, failover or heavy concurrency: exactly when they are hardest to reproduce. The obvious fixes sound stronger than they are. "Always read from the leader" fails when a deposed leader keeps answering. "Use a quorum with w + r &gt; n" can still show a later reader an older value than an earlier reader already saw. Before we can say which designs really behave like a single copy, and what that costs, we need a precise definition of "behaves like a single copy".</p>`,
+<p>Application code is written as if each value lived in one variable in one place, so bugs like this surface only under replication lag, failover or heavy concurrency. Those are exactly the moments when they're hardest to reproduce. The obvious fixes sound stronger than they are. "Always read from the leader" fails when a deposed leader keeps answering. "Use a quorum with w + r &gt; n" can still show a later reader an older value than an earlier reader already saw. Before we can say which designs really behave like a single copy, and what that costs, we need a precise definition of "behaves like a single copy".</p>`,
         },
         {
           type: "text",
-          html: `<p>Eventual consistency (<a href="#/ch5/learn/replication-lag">Chapter 5</a>) is really a promise about <strong>convergence</strong>: if writes stop and you wait long enough, every replica ends up with the same value. It says nothing about how long that takes or what reads return in the meantime, including values older than one someone else has already seen. Stronger models make the contract easier to program against, and pay for it with latency, and with availability when the network misbehaves. This chapter climbs that ladder and prices each rung.</p>
-<p>One clarification first. Chapter 7's <strong>isolation levels</strong> are about races between concurrent transactions; this chapter's <strong>consistency models</strong> describe what clients may observe while copies of the data drift apart through replication delay and failures. They overlap, but they are mostly independent axes: a store can be linearizable for single keys with no transactions at all, and a database can run serializable transactions without being linearizable.</p>`,
+          html: `<p>Eventual consistency (<a href="#/ch5/learn/replication-lag">Chapter 5</a>) is really a promise about <strong>convergence</strong>: if writes stop and you wait long enough, every replica ends up with the same value. It says nothing about how long that takes, or about what reads return in the meantime, including values older than one someone else has already seen. Stronger models make the contract easier to program against. You pay for that with latency, and with availability when the network misbehaves. This chapter climbs that ladder and prices each rung.</p>
+<p>One clarification first. Chapter 7's <strong>isolation levels</strong> are about races between concurrent transactions. This chapter's <strong>consistency models</strong> describe what clients may observe while copies of the data drift apart through replication delay and failures. The two overlap, but they are mostly independent axes. A store can be linearizable for single keys with no transactions at all, and a database can run serializable transactions without being linearizable.</p>`,
         },
         {
           type: "idea",
-          html: `<p><strong>Linearizability</strong> is a recency guarantee. Every operation appears to take effect atomically at a single instant somewhere between the moment its request was sent and the moment its response arrived. The consequence you can observe: once any read has returned a new value, no read that starts later, on any replica and for any client, may return an older one.</p>`,
+          html: `<p><strong>Linearizability</strong> is a recency guarantee. Every operation appears to take effect atomically, at a single instant between the moment its request was sent and the moment its response arrived. Here is the consequence you can observe: once any read has returned a new value, no read that starts later may return an older one. That holds on any replica, for any client.</p>`,
         },
         {
           type: "text",
           html: `<h3>Registers, intervals and linearization points</h3>
-<p>Linearizability also goes by <strong>atomic</strong>, <strong>strong</strong> or <strong>immediate consistency</strong>, and Spanner's <strong>external consistency</strong> extends it to transactions. To define it, model the data as a <strong>register</strong>: one named value, such as a key or a row. Clients perform three kinds of operation on a register x:</p>
+<p>Linearizability also goes by <strong>atomic</strong>, <strong>strong</strong> or <strong>immediate consistency</strong>. Spanner's <strong>external consistency</strong> extends it to transactions. To define it, model the data as a <strong>register</strong>: one named value, such as a key or a row. Clients perform three kinds of operation on a register x:</p>
 <ul>
 <li><code>read(x) ⇒ v</code>: returns the current value v.</li>
 <li><code>write(x, v) ⇒ ok</code>: sets x to v.</li>
@@ -38,9 +47,9 @@ DDIA.registerDeepDive("ch9", {
 <p>A history (a log of operations with their start and end times) is <strong>linearizable</strong> if you can place one point inside each operation's interval, its <strong>linearization point</strong>, such that:</p>
 <ol>
 <li>the points form one sequence that <strong>respects real time</strong>: if operation A ended before operation B began, A's point comes first; and</li>
-<li>replaying the operations in that sequence against one ordinary variable produces the same results: every read returns the value of the most recent write before its point, and every cas succeeds or fails exactly as it did.</li>
+<li>replaying the operations in that sequence against one ordinary variable produces the same results. Every read returns the value of the most recent write before its point, and every cas succeeds or fails exactly as it did.</li>
 </ol>
-<p>Operations that overlap in time may land in either order; that freedom is what gives real systems room to replicate. Once the points are placed, though, time only moves forward.</p>`,
+<p>Operations that overlap in time may land in either order, and that freedom is what gives real systems room to replicate. Once the points are placed, though, time only moves forward.</p>`,
         },
         {
           type: "diagram",
@@ -78,7 +87,7 @@ DDIA.registerDeepDive("ch9", {
         },
         {
           type: "text",
-          html: `<p>Definitions stick once you've broken them. Below, a <strong>Writer</strong> increments x, two readers, <strong>Alice</strong> and <strong>Bob</strong>, read it, and three replicas apply writes at different speeds (the dots on their lanes). Each operation is a bar spanning its interval. A checker tests every completed read against the rules above and draws a red connector for each violation. You choose where reads go.</p>`,
+          html: `<p>Definitions stick once you've broken them. Below, a <strong>Writer</strong> increments x, and two readers, <strong>Alice</strong> and <strong>Bob</strong>, read it. Three replicas apply writes at different speeds, shown as dots on their lanes, and each operation is a bar spanning its interval. A checker tests every completed read against the rules above and draws a red connector for each violation. You choose where the reads go.</p>`,
         },
         {
           type: "viz",
@@ -89,14 +98,14 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "text",
           html: `<h3>The no-going-back rule</h3>
-<p>Look at which reads the checker accepts. A read that overlaps an in-flight write may return the old or the new value, since the write's linearization point could fall on either side of it. A register that promises only that much is a <strong>regular register</strong>, and it allows a flicker: a reader sees the new value, then the old one again while the write is still propagating.</p>
-<p>Linearizability forbids the flicker. The moment <em>any</em> read returns the new value, the write's linearization point is pinned before that read, so every operation that starts afterwards must see the new value too, even if the writer hasn't been acknowledged yet. Bob broke exactly this rule in Followers mode.</p>
-<p>The same violation happens off-screen. Alice and Bob are on a sofa, refreshing a live-score page during a cup final. Alice's page shows the final whistle and she calls out the result. Bob refreshes <em>after</em> hearing her, hits a lagging replica, and sees the match still in progress. Each page view looks plausible alone; the anomaly shows only because the news travelled through a <strong>side channel</strong>, Alice's voice, faster than replication. The next section shows software side channels doing the same.</p>
+<p>Look at which reads the checker accepts. A read that overlaps an in-flight write may return the old value or the new one, since the write's linearization point could fall on either side of it. A register that promises only that much is a <strong>regular register</strong>, and it allows a flicker. A reader sees the new value, then the old one again while the write is still propagating.</p>
+<p>Linearizability forbids the flicker. The moment <em>any</em> read returns the new value, the write's linearization point is pinned before that read. So every operation that starts afterwards must see the new value too, even if the writer hasn't been acknowledged yet. Bob broke exactly this rule in Followers mode.</p>
+<p>The same violation happens off-screen. Alice and Bob are on a sofa, refreshing a live-score page during a cup final. Alice's page shows the final whistle and she calls out the result. Bob refreshes <em>after</em> hearing her, hits a lagging replica, and sees the match still in progress. Each page view looks plausible on its own. The anomaly shows only because the news travelled through a <strong>side channel</strong>, Alice's voice, faster than replication did. The next section shows software side channels doing the same.</p>
 <h3>Why compare-and-set matters</h3>
-<p>"Read the seat; if it's free, write my name" is two operations, and on even a perfectly linearizable store another client can slip between them: both see the seat free, and one booking silently overwrites the other (Chapter 7's lost update). <code>cas(seat, empty, me)</code> checks and writes in one atomic step, so exactly one of two concurrent attempts succeeds. Locks, leader election and uniqueness constraints are all built on cas or something equally powerful.</p>
+<p>"Read the seat; if it's free, write my name" is two operations. Another client can slip between them, even on a perfectly linearizable store. Both see the seat free, and one booking silently overwrites the other (Chapter 7's lost update). With <code>cas(seat, empty, me)</code>, the check and the write happen in one atomic step, so exactly one of two concurrent attempts succeeds. Locks, leader election and uniqueness constraints all rest on cas, or on something equally powerful.</p>
 <h3>Checking a history, and where linearizability sits</h3>
-<p>You can check a recorded history mechanically by searching for a valid placement of linearization points. The checker above is exact only because it has one writer with increasing values; in general the search is expensive, and Jepsen's <strong>Knossos</strong> checker does it for histories of modest size.</p>
-<p>Chapter 5's read-after-write, monotonic reads and consistent prefix reads are weaker per-session promises; a linearizable system provides all of them. Roughly from strongest to weakest, this chapter's models run: strict serializability, linearizability, sequential, causal, eventual. Linearizability is the rung that adds <strong>real-time order</strong>; the causality section maps the whole ladder.</p>`,
+<p>You can check a recorded history mechanically by searching for a valid placement of linearization points. The checker above is exact only because it has one writer with increasing values. In general the search is expensive, and Jepsen's <strong>Knossos</strong> checker does it for histories of modest size.</p>
+<p>Chapter 5's read-after-write, monotonic reads and consistent prefix reads are weaker per-session promises. A linearizable system gives you all of them. Roughly from strongest to weakest, this chapter's models run: strict serializability, linearizability, sequential, causal, eventual. Linearizability is the rung that adds <strong>real-time order</strong>, and the causality section maps the whole ladder.</p>`,
         },
         {
           type: "compare",
@@ -126,7 +135,7 @@ DDIA.registerDeepDive("ch9", {
               org: "Amazon S3",
               year: "2020",
               tag: "eventual → strong",
-              html: `In December 2020 S3 began providing strong read-after-write consistency for all GET, PUT and LIST operations, automatically and at no extra cost. Before that, overwrites, deletes and listings were only eventually consistent, and tools such as EMRFS consistent view and Hadoop's S3Guard existed to paper over the gap.`,
+              html: `In December 2020 S3 began giving strong read-after-write consistency for all GET, PUT and LIST operations. It was automatic and cost nothing extra. Before that, overwrites, deletes and listings were only eventually consistent. Tools such as EMRFS consistent view and Hadoop's S3Guard existed to paper over the gap.`,
             },
             {
               org: "etcd",
@@ -136,12 +145,12 @@ DDIA.registerDeepDive("ch9", {
             {
               org: "Jepsen (Kyle Kingsbury)",
               tag: "testing",
-              html: `Records the start time, end time and result of real client operations against a database while injecting partitions, crashes and clock skew, then checks the history with a linearizability checker (Knossos; later Elle for transactional histories). Its public analyses have repeatedly found stale or lost data in systems advertised as strongly consistent.`,
+              html: `Records the start time, end time and result of real client operations against a database. Meanwhile it injects partitions, crashes and clock skew, then checks the history with a linearizability checker (Knossos; later Elle for transactional histories). Its public analyses have repeatedly found stale or lost data in systems advertised as strongly consistent.`,
             },
             {
               org: "Google Spanner",
               tag: "strict serializability",
-              html: `Provides what Google calls external consistency, i.e. strict serializability: transactions are serializable and their order respects real time. It is implemented with TrueTime and commit wait (Chapter 8).`,
+              html: `Spanner provides what Google calls external consistency, which is strict serializability: transactions are serializable and their order respects real time. It is implemented with TrueTime and commit wait (Chapter 8).`,
             },
           ],
         },
@@ -149,12 +158,13 @@ DDIA.registerDeepDive("ch9", {
           type: "callout",
           tone: "mistake",
           title: "\"Strong consistency\" is not a precise term",
-          html: `<p>Vendors use <em>strong consistency</em> for anything from linearizability to read-your-writes within one session, so ask which guarantee is meant, for which operations, under which failures. The <strong>C in ACID</strong> is unrelated: there it means the application's invariants hold (Chapter 7), a property of the application, not of replication. And linearizability is not "serializability for distributed systems": one is about single objects in real time, the other about multi-object transactions in some order.</p>`,
+          html: `<p>Vendors use <em>strong consistency</em> for anything from linearizability to read-your-writes within one session. So ask which guarantee is meant, for which operations, under which failures. The <strong>C in ACID</strong> is unrelated: there it means the application's invariants hold (Chapter 7). That is a property of the application, not of replication. And linearizability is not "serializability for distributed systems". One is about single objects in real time, the other about multi-object transactions in some order.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Expect "What's the difference between linearizability and serializability?" and "Is a quorum system with w + r &gt; n strongly consistent?" A strong answer defines linearizability by its observable consequence (once any read sees a write, every later read does), names its unit (a single object) and contrasts it with serializability (transactions, some serial order). Then it adds real time: strict serializability is both, Spanner provides it, and SSI is serializable but not linearizable. On quorums, say no, sketch the race (a fast replica in one read quorum, only lagging replicas in the next) and mention synchronous read repair as the fix.</p>`,
+          html: `<p>Expect "What's the difference between linearizability and serializability?" and "Is a quorum system with w + r &gt; n strongly consistent?" Interviewers want to hear what each guarantee lets a client observe.</p>
+<p>A good answer goes like this. Define linearizability by what you can observe: once any read sees a write, every later read does. Name its unit: a single object. Contrast it with serializability, which is about transactions and needs only some serial order. Then add real time. Strict serializability is both, Spanner provides it, and SSI is serializable but not linearizable. On quorums, say no, and sketch the race: a fast replica in one read quorum, only lagging replicas in the next. Mention synchronous read repair as the fix.</p>`,
         },
         {
           type: "quiz",
@@ -166,7 +176,7 @@ DDIA.registerDeepDive("ch9", {
             "Anything, because the write hasn't been acknowledged",
           ],
           answer: 1,
-          explain: `Read A returned 1, so the write's linearization point lies before A's. A finished before B started, so A's point lies before B's, and therefore B must return 1. Option A is the tempting one: overlapping an in-flight write would, on its own, allow either value. But another read having already seen the new value removes that freedom. That is exactly the no-going-back rule that separates a linearizable register from a merely regular one.`,
+          explain: `Read A returned 1, so the write's linearization point must fall before A's. A finished before B started, so A's point is before B's, and B must return 1. Option A is the tempting one: overlapping an in-flight write would, on its own, allow either value. But once another read has seen the new value, that freedom is gone. That is exactly the no-going-back rule that separates a linearizable register from a merely regular one.`,
         },
       ],
     },
@@ -178,6 +188,12 @@ DDIA.registerDeepDive("ch9", {
       concepts: ["cross-channel-timing-dependencies", "linearizable-replication-methods", "linearizability"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Two servers both think they hold the lock, or two users get the same username. Fixing that needs one up-to-date answer that every server agrees on, and asking a few replicas and taking the newest value isn't enough.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>Linearizability costs latency and availability (the next section puts numbers on both), so you want to pay for it only where something actually breaks without it. Three bug classes do:</p>
 <ul>
@@ -185,16 +201,16 @@ DDIA.registerDeepDive("ch9", {
 <li><strong>Broken constraints</strong>: two concurrent requests that each believe they satisfied a rule, so two users get the same username, the last seat is sold twice, or an account goes negative.</li>
 <li><strong>Cross-channel races</strong>: a file written to replicated storage and a message sent through a queue, where the message's consumer reads a replica that hasn't caught up.</li>
 </ul>
-<p>And once you know you need it, the obvious designs fail in subtle ways: a quorum with w + r &gt; n sounds as if it guarantees fresh reads, yet a later reader can still see an older value than an earlier reader did.</p>`,
+<p>And once you know you need it, the obvious designs fail in subtle ways. A quorum with w + r &gt; n sounds as if it guarantees fresh reads. Yet a later reader can still see an older value than an earlier reader did.</p>`,
         },
         {
           type: "text",
           html: `<h3>Locks and leader election</h3>
-<p>A single-leader database must have exactly one leader at a time. A common way to choose it is a lock: each node tries to acquire it at startup, and whoever succeeds leads. That works only if every node agrees who holds the lock, and acquiring it is a linearizable compare-and-set ("set owner to me if it is empty"). If two nodes could each see the lock as free on different replicas, both would lead.</p>
-<p>Providing this is the main job of <strong>ZooKeeper</strong> and <strong>etcd</strong>, usually through client libraries such as Apache Curator's ZooKeeper recipes. Chapter 8's warnings still apply: these locks are <strong>leases</strong> that expire, and a holder that pauses can wake up still believing it holds the lock, so the protected resource should check a <strong>fencing token</strong>.</p>
+<p>A single-leader database must have exactly one leader at a time. A common way to choose it is a lock: each node tries to acquire it at startup, and whoever succeeds leads. That works only if every node agrees who holds the lock. Acquiring it is a linearizable compare-and-set: "set owner to me if it is empty". If two nodes could each see the lock as free on different replicas, both would lead.</p>
+<p>This is the main job of <strong>ZooKeeper</strong> and <strong>etcd</strong>, usually through client libraries such as Apache Curator's ZooKeeper recipes. Chapter 8's warnings still apply. These locks are <strong>leases</strong> that expire, and a holder that pauses can wake up still believing it holds the lock. The protected resource should therefore check a <strong>fencing token</strong>.</p>
 <h3>Uniqueness and other constraints</h3>
-<p>A username or email address must belong to one account; two files can't share a path; a balance must not go negative; you can't sell more stock than the warehouse holds or book one seat twice. Each decision needs one up-to-date value that every node agrees on, and claiming a username is really taking a lock on that name: a cas from "unclaimed" to "mine".</p>
-<p>Some constraints can be loosened: if occasional overbooking can be compensated later (apologize, refund), Chapter 12 shows how to relax them, and foreign keys don't need linearizability at all. A hard uniqueness constraint, the kind a unique index enforces, does.</p>
+<p>A username or email address must belong to one account. Two files can't share a path. A balance must not go negative, and you can't sell more stock than the warehouse holds or book one seat twice. Each decision needs one up-to-date value that every node agrees on. Claiming a username is really taking a lock on that name: a cas from "unclaimed" to "mine".</p>
+<p>Some constraints can be loosened. If occasional overbooking can be compensated later, with an apology and a refund, Chapter 12 shows how to relax them, and foreign keys don't need linearizability at all. A hard uniqueness constraint, the kind a unique index enforces, does.</p>
 <h3>Cross-channel timing dependencies</h3>
 <p>The live-score anomaly was noticeable only because news travelled through a second channel. Software has second channels too. A web server stores an uploaded photo in replicated file storage, then puts "resize photo 42" on a message queue for a separate resizer service.</p>`,
         },
@@ -236,18 +252,18 @@ DDIA.registerDeepDive("ch9", {
         },
         {
           type: "text",
-          html: `<p>If the resizer's fetch hits a replica that lacks the photo, it fails or, worse, thumbnails an <em>older</em> version of photo 42, leaving image and thumbnail permanently inconsistent with no error raised. Linearizable storage removes the race. The alternative pushes complexity into the application: put the photo's version in the message and have the resizer retry until a replica has it, Chapter 5's read-your-writes technique stretched across services.</p>`,
+          html: `<p>If the resizer's fetch hits a replica that lacks the photo, it may simply fail. Worse, it may thumbnail an <em>older</em> version of photo 42, leaving image and thumbnail permanently inconsistent with no error raised. Linearizable storage removes the race. The alternative pushes complexity into the application: put the photo's version in the message and have the resizer retry until a replica has it. That is Chapter 5's read-your-writes technique, stretched across services.</p>`,
         },
         {
           type: "idea",
-          html: `<p>You need linearizability wherever several nodes must act on one up-to-date fact: who holds the lock, whether a name is taken, whether a file exists yet. Single-leader replication with careful reads, and consensus-based systems, can provide it; multi-leader replication and Dynamo-style quorums generally can't.</p>`,
+          html: `<p>You need linearizability wherever several nodes must act on one up-to-date fact: who holds the lock, whether a name is taken, whether a file exists yet. Single-leader replication with careful reads can give it to you, and so can consensus-based systems. Multi-leader replication and Dynamo-style quorums generally can't.</p>`,
         },
         {
           type: "text",
           html: `<h3>Which replication methods can provide it?</h3>
 <p>The simplest linearizable system keeps one copy, which isn't fault tolerant. So walk through Chapter 5's replication families.</p>
-<p><strong>Single-leader replication</strong> is <em>potentially</em> linearizable if reads go to the leader or to synchronously updated followers. Two caveats: the node must really still be the leader (a deposed leader that hasn't noticed keeps serving stale reads; see Chapter 8 on fencing), and with asynchronous replication a failover can lose acknowledged writes, breaking durability and linearizability at once. That is how GitHub's East Coast writes in the chapter's opening came to be missing from the newly promoted primaries.</p>
-<p><strong>Consensus algorithms</strong> such as Raft and Zab resemble single-leader replication but add the safeguards it lacks against split brain and stale replicas. That is how etcd and ZooKeeper offer linearizable operations (ZooKeeper's default reads are a nuance covered in the section on ZooKeeper and etcd). <strong>Multi-leader replication</strong> is not linearizable: several nodes accept writes concurrently and replicate asynchronously, so conflicts are normal. <strong>Leaderless replication</strong> is "probably not": last-write-wins on time-of-day timestamps (as in Cassandra) can't match real order because clocks drift (Chapter 8), <a href="#/ch5/learn/quorum-limits">sloppy quorums</a> lose the overlap that quorum reasoning relies on, and even strict quorums have a race.</p>`,
+<p><strong>Single-leader replication</strong> is <em>potentially</em> linearizable if reads go to the leader, or to synchronously updated followers. Two caveats. The node must really still be the leader; a deposed leader that hasn't noticed keeps serving stale reads, which Chapter 8 covers under fencing. And with asynchronous replication, a failover can lose acknowledged writes, breaking durability and linearizability at once. That is how GitHub's East Coast writes in the chapter's opening came to be missing from the newly promoted primaries.</p>
+<p><strong>Consensus algorithms</strong> such as Raft and Zab resemble single-leader replication, but they add the safeguards it lacks against split brain and stale replicas. That is how etcd and ZooKeeper offer linearizable operations. ZooKeeper's default reads are a nuance covered in the section on ZooKeeper and etcd. <strong>Multi-leader replication</strong> is not linearizable: several nodes accept writes concurrently and replicate asynchronously, so conflicts are normal. <strong>Leaderless replication</strong> is "probably not", for three reasons. Last-write-wins on time-of-day timestamps, as in Cassandra, can't match real order because clocks drift (Chapter 8). <a href="#/ch5/learn/quorum-limits">Sloppy quorums</a> lose the overlap that quorum reasoning relies on. And even strict quorums have a race.</p>`,
         },
         {
           type: "table",
@@ -265,7 +281,8 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "text",
           html: `<h3>The strict-quorum race, and the fix</h3>
-<p>Quorum overlap guarantees that every read quorum contains a replica that has seen every <em>completed</em> write. It says nothing about a write still in flight. Take n = 3, w = 2, r = 2: the writer sends x = 1 to all three replicas, and it reaches R1 quickly but R2 and R3 slowly. Reader A queries {R1, R2}, sees 1 on R1 and returns 1. Reader B starts after A has finished, queries {R2, R3}, finds neither has the write, and returns 0. Each read alone is allowed, since the write hadn't completed; together they send the system back in time. (w = 3, r = 2 races the same way.) Reproduce it in the Quorum mode of the previous section's visualization.</p>`,
+<p>Quorum overlap guarantees that every read quorum contains a replica that has seen every <em>completed</em> write. It says nothing about a write still in flight. Take n = 3, w = 2, r = 2. The writer sends x = 1 to all three replicas, and it reaches R1 quickly but R2 and R3 slowly.</p>
+<p>Reader A queries {R1, R2}, sees 1 on R1 and returns 1. Reader B starts after A has finished, queries {R2, R3}, finds neither has the write, and returns 0. Each read alone is allowed, since the write hadn't completed. Together they send the system back in time. (w = 3, r = 2 races the same way.) Reproduce it in the Quorum mode of the previous section's visualization.</p>`,
         },
         {
           type: "diagram",
@@ -306,9 +323,9 @@ DDIA.registerDeepDive("ch9", {
         },
         {
           type: "text",
-          html: `<p>The fix is known. Readers perform <strong>read repair synchronously</strong>: if the replicas they queried disagree, they write the newest value back to a write quorum and wait for acknowledgments before returning. When there can be several writers, a writer first reads the latest version from a quorum so its write is ordered after it. This is the <strong>ABD algorithm</strong> (Attiya, Bar-Noy and Dolev, 1995), and it makes reads and writes linearizable with any majority alive, even in a fully asynchronous network.</p>
+          html: `<p>The fix is known. Readers perform <strong>read repair synchronously</strong>: if the replicas they queried disagree, they write the newest value back to a write quorum and wait for acknowledgments before returning. When there can be several writers, a writer first reads the latest version from a quorum, so its write is ordered after it. This is the <strong>ABD algorithm</strong> (Attiya, Bar-Noy and Dolev, 1995). It makes reads and writes linearizable with any majority alive, even in a fully asynchronous network.</p>
 <p>Real systems rarely go all the way. Riak skips synchronous read repair for performance. Cassandra does wait for read repair on quorum reads, but concurrent writes to one key are still resolved by last-write-wins timestamps, so it isn't linearizable either.</p>
-<p>The deepest limit is subtle: even ABD gives only linearizable reads and writes, <strong>not compare-and-set</strong>. Plain registers don't need consensus; cas, increment-and-get, locks and uniqueness do (the consensus section explains why these problems are equivalent). That is why the lock and username use cases above can't be served by quorums, however carefully tuned.</p>`,
+<p>The deepest limit is subtle. Even ABD gives only linearizable reads and writes, <strong>not compare-and-set</strong>. Plain registers don't need consensus; cas, increment-and-get, locks and uniqueness do. The consensus section explains why these problems are equivalent. That is why the lock and username use cases above can't be served by quorums, however carefully you tune them.</p>`,
         },
         {
           type: "realworld",
@@ -316,7 +333,7 @@ DDIA.registerDeepDive("ch9", {
             {
               org: "Kubernetes",
               tag: "leader election",
-              html: `Controllers such as kube-controller-manager and kube-scheduler elect a single active instance using Lease objects (<code>coordination.k8s.io</code>) stored in etcd. The election has no fencing, so controllers must tolerate brief overlap (<a href="#/ch8/learn/fencing-tokens">Chapter 8</a>).`,
+              html: `Controllers such as kube-controller-manager and kube-scheduler elect a single active instance. They use Lease objects (<code>coordination.k8s.io</code>) stored in etcd. The election has no fencing, so controllers must tolerate brief overlap (<a href="#/ch8/learn/fencing-tokens">Chapter 8</a>).`,
             },
             {
               org: "Apache Cassandra",
@@ -332,7 +349,7 @@ DDIA.registerDeepDive("ch9", {
             {
               org: "Amazon DynamoDB",
               tag: "uniqueness",
-              html: `A conditional write (for example PutItem with <code>attribute_not_exists</code>) is an atomic check-and-insert within one table in one region, the usual way to enforce uniqueness. Global Tables in their original multi-Region mode reconcile concurrent writes to the same item with last-writer-wins, so a check in one region doesn't stop a conflicting write in another. AWS previewed a multi-Region strong consistency mode for Global Tables in December 2024 and made it generally available in mid-2025.`,
+              html: `A conditional write, such as PutItem with <code>attribute_not_exists</code>, is an atomic check-and-insert within one table in one region. It's the usual way to enforce uniqueness. Global Tables in their original multi-Region mode reconcile concurrent writes to the same item with last-writer-wins, so a check in one region doesn't stop a conflicting write in another. AWS previewed a multi-Region strong consistency mode for Global Tables in December 2024 and made it generally available in mid-2025.`,
             },
           ],
         },
@@ -355,7 +372,9 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Classic prompts: "design username registration across regions" or "make sure this cron job runs on exactly one machine". A strong answer spots that both need a linearizable <strong>compare-and-set</strong>, not merely fresh reads, and therefore consensus: a conditional write in a strongly consistent store, a ZooKeeper or etcd lease, or a unique index on a single leader. It mentions lease expiry and fencing tokens, and that w + r &gt; n doesn't help. If asked how to limit the cost, route every claim for a given name to one partition's leader (Chapter 12's approach) instead of coordinating globally.</p>`,
+          html: `<p>Classic prompts: "design username registration across regions" or "make sure this cron job runs on exactly one machine". The test is whether you spot what both have in common.</p>
+<p>A good answer goes like this. Say that both need a linearizable <strong>compare-and-set</strong>, not merely fresh reads, and therefore consensus. Then name a mechanism: a conditional write in a strongly consistent store, a ZooKeeper or etcd lease, or a unique index on a single leader.</p>
+<p>Add lease expiry and fencing tokens, and note that w + r &gt; n doesn't help. If they ask how to limit the cost, route every claim for a given name to one partition's leader (Chapter 12's approach) instead of coordinating globally.</p>`,
         },
         {
           type: "quiz",
@@ -367,7 +386,7 @@ DDIA.registerDeepDive("ch9", {
             "It is linearizable for reads and writes, but it can't do compare-and-set",
           ],
           answer: 1,
-          explain: `Quorum overlap only guarantees that a read quorum includes a replica that has seen every <em>completed</em> write. Replicas receive a write at different times, so a later reader can still see an older value than an earlier one even when no node fails, which rules out options A, C and D. Synchronous read repair plus writers that read first (ABD) would close that race for plain reads and writes, but this store orders writes by client clocks, which can rank concurrent writes against real time, and cas can't be built from quorum reads and writes at all.`,
+          explain: `Quorum overlap only guarantees that a read quorum includes a replica that has seen every <em>completed</em> write. Replicas receive a write at different times, so a later reader can still see an older value than an earlier one, even when no node fails. That rules out options A, C and D. Synchronous read repair, plus writers that read first (ABD), would close that race for plain reads and writes. But this store orders writes by client clocks, which can rank concurrent writes against real time, and cas can't be built from quorum reads and writes at all.`,
         },
       ],
     },
@@ -379,13 +398,19 @@ DDIA.registerDeepDive("ch9", {
       concepts: ["cap-theorem", "linearizable-systems-their-cost"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>A system that behaves like one copy can't answer from a copy cut off from the rest. During a network split it either stops answering on that side or drops the promise, and even on a normal day each operation pays a round trip.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>You run in two datacenters, and the link between them fails while both stay connected to their own users. With a single leader in one datacenter, users attached to the other can't write, and can't even read linearizably, because they can't reach the leader. With a leader in each datacenter, both keep working, but they happily accept conflicting writes: the same seat sold twice. No clever third design keeps both promises during the cut.</p>
-<p>And the bill isn't paid only during rare partitions. A linearizable write in Frankfurt that must be confirmed by a leader in Virginia pays the transatlantic round trip on every single request, on the sunniest day of the year.</p>`,
+<p>And the bill isn't paid only during rare partitions. Say a linearizable write in Frankfurt must be confirmed by a leader in Virginia. Then every single request pays the transatlantic round trip, even on the sunniest day of the year.</p>`,
         },
         {
           type: "idea",
-          html: `<p>If replicas must behave like one copy, a replica cut off from the others must stop answering or wait. And even when nothing is broken, linearizable operations can be no faster than the <strong>uncertainty of network delay</strong>, which is the real reason most systems give linearizability up.</p>`,
+          html: `<p>If replicas must behave like one copy, a replica cut off from the others must stop answering or wait. And even when nothing is broken, linearizable operations can be no faster than the <strong>uncertainty of network delay</strong>. That is the real reason most systems give linearizability up.</p>`,
         },
         {
           type: "text",
@@ -400,9 +425,9 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "text",
           html: `<h3>The trade-off, stated precisely</h3>
-<p>What you just saw generalizes to any design. Promise one-copy behavior, and a replica that has lost touch with the leader (or with a majority) has no safe answer to give: it can only stall or send an error, which makes it <strong>unavailable</strong> to the clients stuck on its side. Drop that promise, and every replica can serve whoever reaches it, staying <strong>available</strong>, at the price of answers that no longer behave like a single copy.</p>
+<p>What you just saw generalizes to any design. Promise one-copy behavior, and a replica that has lost touch with the leader (or with a majority) has no safe answer to give. It can only stall or send an error, which makes it <strong>unavailable</strong> to the clients stuck on its side. Drop that promise, and every replica can serve whoever reaches it, staying <strong>available</strong>. The price is answers that no longer behave like a single copy.</p>
 <p>Notice what the cut did <em>not</em> affect: East's users, on the side holding the leader and a majority, kept buying normally. Unavailability is per side, not global. And West could still have served <em>stale</em> reads if the application tolerated them; what it couldn't serve were linearizable ones.</p>
-<p>This is the <strong>CAP theorem</strong>. Eric Brewer proposed it as a conjecture in a keynote at the PODC conference in 2000, and Seth Gilbert and Nancy Lynch formalized and proved it in 2002. Its lasting value was cultural more than technical: at a time when many distributed databases aimed for one-copy semantics on clusters with shared storage, it gave engineers permission to explore shared-nothing designs with weaker guarantees, and it became a rallying idea of the NoSQL wave.</p>`,
+<p>This is the <strong>CAP theorem</strong>. Eric Brewer proposed it as a conjecture in a keynote at the PODC conference in 2000, and Seth Gilbert and Nancy Lynch formalized and proved it in 2002. Its lasting value was cultural more than technical. At a time when many distributed databases aimed for one-copy semantics on clusters with shared storage, it gave engineers permission to explore shared-nothing designs with weaker guarantees. It became a rallying idea of the NoSQL wave.</p>`,
         },
         {
           type: "callout",
@@ -419,17 +444,17 @@ DDIA.registerDeepDive("ch9", {
 <li><strong>A</strong> means every request received by a non-failing node must eventually get a non-error response. That is far stricter than everyday "high availability": a database that answers 99.99% of requests quickly but refuses them on the minority side of a partition is not CAP-available.</li>
 <li><strong>P</strong> means a network partition, nothing else: not crashed nodes, not slow networks.</li>
 </ul>
-<p>So many real systems are neither CAP-consistent nor CAP-available. A single-leader database with asynchronous followers isn't linearizable, and its followers can't take writes during a partition; calling it "CP" or "AP" tells you little. More precise impossibility results have since superseded CAP, and today it is mostly of historical interest.</p>
+<p>So many real systems are neither CAP-consistent nor CAP-available. A single-leader database with asynchronous followers isn't linearizable, and its followers can't take writes during a partition. Calling it "CP" or "AP" tells you little. More precise impossibility results have since superseded CAP, and today it is mostly of historical interest.</p>
 <h3>The cost you pay every day: latency</h3>
 <p>If partitions were the only cost, linearizability would be cheap, since partitions are rare. Yet few systems are actually linearizable, and the usual reason is <strong>performance</strong>, not fault tolerance.</p>
-<p>Even the RAM in a multi-core computer isn't linearizable. Each core has its own caches and store buffers, so a value written by a thread on one core may not be visible yet to a thread on another; you get linearizable behavior only where the program asks for it with <strong>memory barriers</strong> (fences), as atomics and locks do. No partition is involved, since a core is never cut off from its own memory. The hardware drops linearizability by default because keeping every access coherent would make everything slower.</p>
-<p>Distributed databases face the same pressure, and there's a proof they can't escape it. Hagit Attiya and Jennifer Welch showed in 1994 that for linearizable reads and writes, response time is at least proportional to the <strong>uncertainty of delays</strong> in the network. Real networks have highly variable delays (Chapter 8), so linearizable operations are inevitably slow, and no cleverer algorithm will fix that. Weaker models can answer from local state and be much faster, which is why latency-sensitive systems choose them. West's users in the visualization paid this cost on every purchase, link healthy or not.</p>`,
+<p>Even the RAM in a multi-core computer isn't linearizable. Each core has its own caches and store buffers, so a value written by a thread on one core may not be visible yet to a thread on another. You get linearizable behavior only where the program asks for it with <strong>memory barriers</strong> (fences), as atomics and locks do. No partition is involved, since a core is never cut off from its own memory. The hardware drops linearizability by default because keeping every access coherent would make everything slower.</p>
+<p>Distributed databases face the same pressure, and there's a proof they can't escape it. Hagit Attiya and Jennifer Welch showed in 1994 that for linearizable reads and writes, response time is at least proportional to the <strong>uncertainty of delays</strong> in the network. Real networks have highly variable delays (Chapter 8), so linearizable operations are inevitably slow. No cleverer algorithm will fix that. Weaker models can answer from local state and be much faster, which is why latency-sensitive systems choose them. West's users in the visualization paid this cost on every purchase, link healthy or not.</p>`,
         },
         {
           type: "callout",
           tone: "modern",
           title: "Beyond CAP: PACELC and per-request choices",
-          html: `<p>Daniel Abadi's <strong>PACELC</strong> (2012) adds the half CAP leaves out: if there is a <strong>P</strong>artition, choose <strong>A</strong>vailability or <strong>C</strong>onsistency; <strong>E</strong>lse, choose <strong>L</strong>atency or <strong>C</strong>onsistency. Modern databases increasingly let you make that choice per operation rather than per system: DynamoDB's <code>ConsistentRead</code> flag, Cassandra's per-query consistency levels, MongoDB's read and write concerns, and Azure Cosmos DB's five consistency levels.</p>`,
+          html: `<p>Daniel Abadi's <strong>PACELC</strong> (2012) adds the half CAP leaves out. If there is a <strong>P</strong>artition, choose <strong>A</strong>vailability or <strong>C</strong>onsistency. <strong>E</strong>lse, choose <strong>L</strong>atency or <strong>C</strong>onsistency. Modern databases increasingly let you make that choice per operation rather than per system. Examples are DynamoDB's <code>ConsistentRead</code> flag, Cassandra's per-query consistency levels, MongoDB's read and write concerns, and Azure Cosmos DB's five consistency levels.</p>`,
         },
         {
           type: "diagram",
@@ -478,7 +503,7 @@ DDIA.registerDeepDive("ch9", {
               org: "Eric Brewer",
               year: "2012",
               title: "\"CAP Twelve Years Later\"",
-              html: `In IEEE Computer, Brewer himself wrote that the "2 of 3" formulation is misleading: partitions are rare, and the choice between consistency and availability can be made at fine granularity (per operation, per piece of data) and only while a partition is actually happening.`,
+              html: `In IEEE Computer, Brewer himself wrote that the "2 of 3" formulation is misleading. Partitions are rare, and the choice between consistency and availability can be made at fine granularity: per operation, per piece of data. And you only have to make it while a partition is actually happening.`,
             },
             {
               org: "Google Spanner",
@@ -489,13 +514,13 @@ DDIA.registerDeepDive("ch9", {
             {
               org: "Azure Cosmos DB",
               tag: "five levels",
-              html: `Offers five consistency levels, set per account and relaxable per request: strong, bounded staleness, session, consistent prefix and eventual, which turns the latency and availability versus consistency trade-off into an explicit setting.`,
+              html: `Offers five consistency levels: strong, bounded staleness, session, consistent prefix and eventual. You set the level per account, and can relax it per request. That turns the latency and availability versus consistency trade-off into an explicit setting.`,
             },
             {
               org: "Martin Kleppmann",
               year: "2015",
               tag: "critique",
-              html: `His essay "Please stop calling databases CP or AP" and paper "A Critique of the CAP Theorem" argue that most real systems meet neither CAP definition, and propose reasoning about how sensitive each operation's latency is to network delay instead.`,
+              html: `His essay "Please stop calling databases CP or AP" and his paper "A Critique of the CAP Theorem" argue that most real systems meet neither CAP definition. Instead, they propose reasoning about how sensitive each operation's latency is to network delay.`,
             },
           ],
         },
@@ -518,7 +543,7 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Is your design CP or AP?" is a trap. A strong answer declines the label and describes behavior per operation: "Seat reservations go through one leader per event with a conditional write, so during a partition the minority side returns an error. Seat-map browsing reads from local replicas and may be a few seconds stale. Normally a reservation costs one round trip to the event's home region." That shows you understand both costs, unavailability during partitions and latency the rest of the time. Bring up PACELC if they want a framework, and never call a distributed system "CA".</p>`,
+          html: `<p>"Is your design CP or AP?" is a trap. A good answer declines the label and describes behavior per operation. For example: "Seat reservations go through one leader per event with a conditional write, so during a partition the minority side returns an error. Seat-map browsing reads from local replicas and may be a few seconds stale. Normally a reservation costs one round trip to the event's home region." That shows you understand both costs: unavailability during partitions, and latency the rest of the time. Bring up PACELC if they want a framework, and never call a distributed system "CA".</p>`,
         },
         {
           type: "quiz",
@@ -530,7 +555,7 @@ DDIA.registerDeepDive("ch9", {
             "Nothing special: CAP only constrains writes",
           ],
           answer: 1,
-          explain: `Reads are operations too. The follower can't know whether the leader has accepted a newer write since the cut, so a local answer could be stale, which is exactly what linearizability forbids; that rules out options A and D. Promoting eu-west on its own (option C) would create a second leader, because a node can't tell a partition from a dead leader: that's split brain. A linearizable system makes the cut-off side unavailable.`,
+          explain: `Reads are operations too. The follower can't know whether the leader has accepted a newer write since the cut, so a local answer could be stale, and linearizability forbids exactly that. Options A and D are out. Promoting eu-west on its own (option C) would create a second leader, because a node can't tell a partition from a dead leader. Two leaders at once is split brain. A linearizable system makes the cut-off side unavailable.`,
         },
       ],
     },
@@ -542,13 +567,19 @@ DDIA.registerDeepDive("ch9", {
       concepts: ["consistent-prefix-causal-consistency", "vector-clocks-vs-version-vectors", "sequential-consistency"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Sometimes the order of events matters more than freshness: an answer must never appear before its question. Keeping every cause before its effect is cheaper than making all copies act as one, and it keeps working on both sides of a network split.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>In a comment thread, Ana asks "Is the venue step-free?" and Ben replies "Yes, there's a ramp at the side door". A reader whose replica received Ben's reply first sees an answer to a question nobody has asked. A replica that receives "update order 42" before "create order 42" drops the update. An on-call doctor goes off shift because her screen still shows a colleague on call, though he has just left too.</p>
 <p>None of these is about real-time recency. Each is an <strong>effect seen before its cause</strong>. The naive fix, stamping operations with wall-clock time and sorting, fails because clocks drift (Chapter 8): a reply written on a node with a slow clock sorts before its question. Linearizing everything would fix it, at the costs the previous section described. What is the cheapest guarantee that effects never appear before their causes, and can it keep working during a partition?</p>`,
         },
         {
           type: "text",
-          html: `<p>Ordering keeps coming back in this book: the leader's replication log (Chapter 5) is an order of writes, serializability (Chapter 7) is transactions behaving as if run in some order, and Chapter 8's timestamps and clocks are attempts to order events. The thread running through all of them is <strong>causality</strong>. Look back and you'll find it everywhere:</p>
+          html: `<p>Ordering keeps coming back in this book. The leader's replication log (Chapter 5) is an order of writes. Serializability (Chapter 7) is transactions behaving as if run in some order. Chapter 8's timestamps and clocks are attempts to order events. The thread running through all of them is <strong>causality</strong>. Look back and you'll find it everywhere:</p>
 <ul>
 <li><strong>Consistent prefix reads</strong> (Chapter 5) exist because an answer depends on its question.</li>
 <li>In <strong>multi-leader replication</strong> (Chapter 5) an update depends on the insert that created the row; applied first, it hits a row that doesn't exist yet.</li>
@@ -561,7 +592,7 @@ DDIA.registerDeepDive("ch9", {
         },
         {
           type: "idea",
-          html: `<p>Causality is a <strong>partial order</strong>: a happened before b if b could have been influenced by a. A causally consistent system preserves that order without forcing one on concurrent operations, which makes it the strongest guarantee known that never has to wait for remote nodes.</p>`,
+          html: `<p>Causality is a <strong>partial order</strong>: a happened before b if b could have been influenced by a. A causally consistent system keeps that order without forcing one on concurrent operations. That makes it the strongest known promise that never has to wait for remote nodes.</p>`,
         },
         {
           type: "diagram",
@@ -614,7 +645,7 @@ DDIA.registerDeepDive("ch9", {
 <p>Linearizability is a total order on operations: one copy, atomic operations, a single timeline with no concurrency. Causality is a partial order: two operations are ordered if one could have influenced the other, and <strong>concurrent</strong> otherwise. Its history branches and merges like a Git commit graph, where commits on different branches have no inherent order until a merge commit depends on both.</p>
 <h3>Stronger than eventual, cheaper than linearizable</h3>
 <p>Linearizability <strong>implies</strong> causal consistency: a single timeline that respects real time puts every cause before its effects, including causes that travelled through side channels, with no extra work. The reverse doesn't hold, and that gap is the opportunity.</p>
-<p>As far as anyone knows, nothing stronger than causal consistency can both answer without waiting on remote replicas and keep answering when the network splits. A formal version of that claim, for a variant called <em>real-time causal</em> consistency, was proved by Mahajan, Alvisi and Dahlin in 2011. Many systems that seem to need linearizability only need causality, and research systems such as COPS show it can work across datacenters, though production adoption was limited when the book was written. One thing it can't do: enforce <strong>uniqueness</strong>. Two concurrent claims on one username are, by definition, unordered by causality; choosing between them needs consensus.</p>`,
+<p>As far as anyone knows, nothing stronger than causal consistency can both answer without waiting on remote replicas and keep answering when the network splits. A formal version of that claim, for a variant called <em>real-time causal</em> consistency, was proved by Mahajan, Alvisi and Dahlin in 2011. Many systems that seem to need linearizability only need causality. Research systems such as COPS show it can work across datacenters, though production adoption was limited when the book was written. One thing it can't do: enforce <strong>uniqueness</strong>. Two concurrent claims on one username are, by definition, unordered by causality; choosing between them needs consensus.</p>`,
         },
         {
           type: "table",
@@ -633,9 +664,9 @@ DDIA.registerDeepDive("ch9", {
           type: "text",
           html: `<p>Sequential consistency is the subtle rung. Suppose A's write x = 1 completes, and afterwards B reads x from a lagging follower and gets 0. Ordering the history as "B's read, then A's write" respects each client's own sequence of operations, so it is sequentially consistent. It contradicts real time, though, so it isn't linearizable.</p>
 <h3>Capturing causal dependencies</h3>
-<p>To preserve causal order, a replica must apply an operation only after everything that happened before it; if something is missing, it waits. So the database must know what each operation depends on, and a write depends on whatever its client had read before writing: if you read the question and then wrote the answer, the answer depends on the question.</p>
-<p>Chapter 5 solved a small version of this for one key with <strong>version vectors</strong>. Causal consistency generalizes it to the whole database: reads hand the client version information, and the client passes back the version it read when it writes, much as serializable snapshot isolation tracks the versions a transaction read (Chapter 7). Tracking every read of every client is a lot of metadata, which motivates the more compact sequence numbers of the next section.</p>
-<p>Two related tools are often confused. Both compare vectors entry by entry (a is before b if every entry of a is ≤ the matching entry of b), but they track different things and grow with the number of participants:</p>`,
+<p>To preserve causal order, a replica must apply an operation only after everything that happened before it. If something is missing, it waits. So the database must know what each operation depends on. A write depends on whatever its client had read before writing: if you read the question and then wrote the answer, the answer depends on the question.</p>
+<p>Chapter 5 solved a small version of this for one key with <strong>version vectors</strong>. Causal consistency generalizes it to the whole database. Reads hand the client version information, and the client passes back the version it read when it writes. It is much the way serializable snapshot isolation tracks the versions a transaction read (Chapter 7). Tracking every read of every client is a lot of metadata, which motivates the more compact sequence numbers of the next section.</p>
+<p>Two related tools are often confused. Both compare vectors entry by entry: a is before b if every entry of a is ≤ the matching entry of b. But they track different things, and both grow with the number of participants:</p>`,
         },
         {
           type: "compare",
@@ -656,7 +687,7 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "callout",
           tone: "mistake",
-          html: `<p>Causal consistency is <em>not</em> eventual consistency: eventual promises only that replicas converge, while causal also promises that no replica ever shows an effect before its cause. And vector clocks do <em>not</em> give a total order. Their whole point is to say "these two are concurrent" when that's the truth; to get a single sorted sequence you must add an arbitrary tie-break, which is what Lamport timestamps do in the next section.</p>`,
+          html: `<p>Causal consistency is <em>not</em> eventual consistency. Eventual promises only that replicas converge, while causal also promises that no replica ever shows an effect before its cause. And vector clocks do <em>not</em> give a total order. Their whole point is to say "these two are concurrent" when that's the truth. To get a single sorted sequence you must add an arbitrary tie-break, which is what Lamport timestamps do in the next section.</p>`,
         },
         {
           type: "realworld",
@@ -665,13 +696,13 @@ DDIA.registerDeepDive("ch9", {
               org: "MongoDB",
               year: "2017",
               tag: "causal sessions",
-              html: `MongoDB 3.6 introduced causally consistent client sessions. With majority read and write concern, a session's operations are ordered by a cluster-wide logical time passed between client and servers, giving read-your-writes and monotonic reads even when reading from secondaries.`,
+              html: `MongoDB 3.6 introduced causally consistent client sessions. With majority read and write concern, a session's operations are ordered by a cluster-wide logical time. The client and servers pass that time back and forth, which gives the session read-your-writes and monotonic reads, even when reading from secondaries.`,
             },
             {
               org: "COPS",
               year: "2011",
               tag: "research",
-              html: `"Don't Settle for Eventual" (Lloyd et al., SOSP 2011) built a geo-replicated key-value store with causal+ consistency: it tracks each write's dependencies and makes a write visible in a datacenter only after its dependencies are visible there.`,
+              html: `"Don't Settle for Eventual" (Lloyd et al., SOSP 2011) built a geo-replicated key-value store with causal+ consistency. It tracks each write's dependencies, and makes a write visible in a datacenter only after its dependencies are visible there.`,
             },
             {
               org: "Riak",
@@ -699,7 +730,8 @@ DDIA.registerDeepDive("ch9", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>When a prompt says "we need strong consistency" for a feed, chat or comments, probe what actually breaks. Usually it's ordering ("a reply must never appear before its message"), which causal consistency, or even per-conversation ordering, solves without a global round trip. A strong answer names the guarantee (causal, or read-your-writes plus consistent prefix), explains how dependencies are tracked (version vectors, or a session token carrying the last-seen logical time) and reserves linearizability for parts that need a single decision, like claiming a handle.</p>`,
+          html: `<p>When a prompt says "we need strong consistency" for a feed, chat or comments, probe what actually breaks. Usually it's ordering: a reply must never appear before its message. Causal consistency solves that without a global round trip, and often plain per-conversation ordering does too.</p>
+<p>A good answer goes like this. Name the guarantee: causal, or read-your-writes plus consistent prefix. Explain how dependencies are tracked: version vectors, or a session token carrying the last-seen logical time. Reserve linearizability for the parts that need a single decision, like claiming a handle.</p>`,
         },
         {
           type: "quiz",
@@ -711,7 +743,7 @@ DDIA.registerDeepDive("ch9", {
             "It is the same as eventual consistency: replicas converge once writes stop",
           ],
           answer: 2,
-          explain: `Linearizability's single real-time timeline includes every cause-before-effect relationship, so it implies causality, not the other way round (option A). Causality orders only related operations, so it needs no global total order (option B), and replicas can keep accepting operations during a partition, ordering concurrent ones arbitrarily. It's stronger than eventual consistency (option D), which promises only convergence and lets effects appear before causes.`,
+          explain: `Linearizability's single real-time timeline includes every cause-before-effect relationship, so it implies causality, not the other way round. That rules out option A. Causality orders only related operations, so it needs no global total order, which rules out option B. Replicas can keep accepting operations during a partition, ordering concurrent ones arbitrarily. Causal is stronger than eventual consistency, which promises only convergence and lets effects appear before causes, so option D is wrong.`,
         },
       ],
     },
@@ -723,14 +755,20 @@ DDIA.registerDeepDive("ch9", {
       concepts: ["lamport-timestamps", "sequence-number-ordering"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>A busy node's counter races ahead of a quiet one's and wall clocks drift, so neither keeps causes before effects. Lamport timestamps fix that with a counter that jumps past any bigger number it sees, but they can't tell you which events were concurrent.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>Tracking every causal dependency (which versions each client read) is too expensive, and physical clocks can't be trusted to put causes before effects (Chapter 8). With a single leader, ordering is easy: number every write in the replication log. But multi-leader and leaderless databases have no single leader, and neither does a partitioned database with a leader per shard.</p>
-<p>The popular shortcuts for numbering operations without one each break causality. Per-node counters (odd numbers on one node, even on another) let a busy node race ahead of a quiet one. Wall-clock timestamps are skewed. Preallocated blocks of IDs can number a later operation lower than an earlier one. We want something as compact as a counter that never contradicts cause and effect.</p>`,
+<p>The popular shortcuts for numbering operations without a single leader each break causality. Per-node counters (odd numbers on one node, even on another) let a busy node race ahead of a quiet one. Wall-clock timestamps are skewed. Preallocated blocks of IDs can number a later operation lower than an earlier one. We want something as compact as a counter that never contradicts cause and effect.</p>`,
         },
         {
           type: "text",
           html: `<p>Instead of tracking dependencies explicitly, use <strong>sequence numbers</strong> or <strong>logical timestamps</strong>: counters, not time-of-day clocks. They are compact (a few bytes) and totally ordered, so any two can be compared. The goal is to generate them <strong>consistently with causality</strong>: if A happened before B, A gets the smaller number. Concurrent operations may come out in either order.</p>
-<p>With single-leader replication this is trivial. The leader increments a counter for each write and records it in the replication log; followers apply writes in log order, so their state is always causally consistent, even when it lags. Without a single leader, the obvious generators look like this:</p>`,
+<p>With single-leader replication this is trivial. The leader increments a counter for each write and records it in the replication log. Followers apply writes in log order, so their state is always causally consistent, even when it lags. Without a single leader, the obvious generators look like this:</p>`,
         },
         {
           type: "table",
@@ -760,7 +798,8 @@ DDIA.registerDeepDive("ch9", {
         },
         {
           type: "text",
-          html: `<p>A worked example with two nodes and one client. Node A has been busy and its counter is at 5; node B has been quiet and is at 1. The client writes to A, which increments to 6 and stamps the write <strong>(6, A)</strong>; the response carries 6, and the client remembers it. The client then writes to B, sending max = 6. B's counter is 1, so it jumps to 6 and increments to 7: <strong>(7, B)</strong>. The client's second write has the larger timestamp, as it should. With plain per-node counters B would have stamped it (2, B), ordering it before its own cause.</p>
+          html: `<p>A worked example with two nodes and one client. Node A has been busy and its counter is at 5. Node B has been quiet and is at 1. The client writes to A, which increments to 6 and stamps the write <strong>(6, A)</strong>. The response carries 6, and the client remembers it.</p>
+<p>The client then writes to B, sending max = 6. B's counter is 1, so it jumps to 6 and increments to 7: <strong>(7, B)</strong>. The client's second write has the larger timestamp, as it should. With plain per-node counters, B would have stamped it (2, B), ordering it before its own cause.</p>
 <p>The fast-forward is the whole trick. A causal chain is a chain of messages, and each message carries the sender's counter forward, so counters only increase along any chain of cause and effect. Hence the guarantee: <strong>if a happened before b, then L(a) &lt; L(b)</strong>. The node ID matters too: without the tie-break two events could share a timestamp and you'd be back to a partial order.</p>
 <p>The visualization below runs Lamport timestamps and vector clocks side by side on three processes. Each dot is an event labelled with its Lamport counter, its vector clock sits underneath, and the strip below lists every event in Lamport order.</p>`,
         },
@@ -774,14 +813,14 @@ DDIA.registerDeepDive("ch9", {
           type: "text",
           html: `<h3>What a Lamport timestamp can't tell you</h3>
 <p>The guarantee runs one way only. If L(a) &lt; L(b), either a happened before b, or they were concurrent and the order is an accident of counter values and tie-breaks; the timestamps can't say which. That is the price of squeezing causality into one integer. To <em>detect</em> concurrency you need a vector clock, which costs one counter per node on every message.</p>
-<p>The second blind spot is more practical. Two users try to claim the username <em>@ana</em> at about the same time on different nodes, and you decide that the lower Lamport timestamp wins. After the fact this works perfectly: collect all claims, sort, and the first one owns the name. But a node handling a sign-up must answer <em>now</em>. To be sure no concurrent claim with a lower timestamp exists, it would have to ask every other node, and if any of them is down or unreachable it can't answer at all. A system that stops whenever one node is unavailable isn't fault tolerant.</p>
+<p>The second blind spot is more practical. Two users try to claim the username <em>@ana</em> at about the same time on different nodes, and you decide that the lower Lamport timestamp wins. After the fact this works perfectly: collect all claims, sort them, and the first one owns the name. But a node handling a sign-up must answer <em>now</em>. To be sure no concurrent claim with a lower timestamp exists, it would have to ask every other node. If any of them is down or unreachable, it can't answer at all. A system that stops whenever one node is unavailable isn't fault tolerant.</p>
 <p>The underlying problem: you can only be sure of the Lamport order of a set of operations after every one of them has reached you. Deciding "now" also requires knowing when the order is <strong>final</strong>, that no operation with a smaller timestamp can still arrive. That is precisely what total order broadcast adds, as the next section shows.</p>`,
         },
         {
           type: "callout",
           tone: "modern",
           title: "Hybrid logical clocks",
-          html: `<p><strong>Hybrid logical clocks</strong> (Kulkarni et al., 2014) combine a physical timestamp with a Lamport-style counter. Timestamps stay close to wall-clock time, so they mean something to humans and work for time-based queries, yet they never run backwards along a causal chain: a node that receives a timestamp ahead of its own clock advances past it, exactly as with Lamport timestamps. CockroachDB and YugabyteDB use hybrid logical clocks for transaction timestamps, and MongoDB's cluster time is one too. Google's TrueTime (Chapter 8) takes a different route: it bounds clock uncertainty with GPS and atomic clocks and waits it out.</p>`,
+          html: `<p><strong>Hybrid logical clocks</strong> (Kulkarni et al., 2014) combine a physical timestamp with a Lamport-style counter. Timestamps stay close to wall-clock time, so they mean something to humans and work for time-based queries. Yet they never run backwards along a causal chain: a node that receives a timestamp ahead of its own clock advances past it, exactly as with Lamport timestamps. CockroachDB and YugabyteDB use hybrid logical clocks for transaction timestamps, and MongoDB's cluster time is one too. Google's TrueTime (Chapter 8) takes a different route: it bounds clock uncertainty with GPS and atomic clocks, then waits it out.</p>`,
         },
         {
           type: "realworld",
@@ -800,14 +839,15 @@ DDIA.registerDeepDive("ch9", {
             {
               org: "Apache Cassandra",
               tag: "wall-clock LWW",
-              html: `Orders conflicting writes by wall-clock timestamps supplied by the client or coordinator (last write wins), not by a logical clock, so a node with a fast clock can silently beat writes that actually happened later.`,
+              html: `Orders conflicting writes by wall-clock timestamps supplied by the client or coordinator (last write wins), not by a logical clock. As a result, a node with a fast clock can silently beat writes that actually happened later.`,
             },
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design a unique ID generator" is a classic, and Snowflake-style IDs (timestamp, worker ID, sequence) are the expected answer. Strong candidates add the caveats: uniqueness comes from the worker-ID bits, not the clock; time-sortability is only approximate because worker clocks are skewed; and causality isn't guaranteed, so a reply generated on a worker whose clock lags can get a smaller ID than the message it answers. If causal order matters, carry a Lamport or hybrid logical clock through requests. If you need an order that is final the moment an ID is created ("who claimed this name first?"), you need a single log: total order broadcast.</p>`,
+          html: `<p>"Design a unique ID generator" is a classic, and Snowflake-style IDs (timestamp, worker ID, sequence) are the expected answer.</p>
+<p>Strong candidates add the caveats. Uniqueness comes from the worker-ID bits, not the clock. Time-sortability is only approximate, because worker clocks are skewed. And causality isn't guaranteed: a reply generated on a worker whose clock lags can get a smaller ID than the message it answers. If causal order matters, carry a Lamport or hybrid logical clock through requests. If you need an order that is final the moment an ID is created ("who claimed this name first?"), you need a single log: total order broadcast.</p>`,
         },
         {
           type: "quiz",

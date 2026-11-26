@@ -9,21 +9,27 @@ DDIA.registerDeepDive("ch2", {
       concepts: ["data-locality", "shredding", "document-model"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Keeping everything about one user in a single record makes reads fast, until the record grows without bound. Put what you load together in one document, and give the ever-growing, widely shared pieces tables of their own.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>So far locality has looked like a free win. The profile that a normalized schema spreads over <code>users</code>, <code>positions</code>, <code>education</code> and <code>contact_info</code> (see <a href="#/ch2/learn/impedance-mismatch">the object-relational mismatch</a>) comes back from a document store in one lookup instead of four.</p>
-<p>Then the analytics team starts appending every click to the profile document, because it's convenient. A year later each profile read drags megabytes of click history along, each click rewrites a document that never stops growing, and the most active users are nearing MongoDB's hard limit of <strong>16 MB per document</strong>. Locality is a bet that you will read and write the unit as a whole. When the bet is wrong, you pay on every access.</p>`,
+          html: `<p>So far locality has looked like a free win. A normalized schema spreads one profile over <code>users</code>, <code>positions</code>, <code>education</code> and <code>contact_info</code> (see <a href="#/ch2/learn/impedance-mismatch">the object-relational mismatch</a>). A document store brings it back in one lookup instead of four.</p>
+<p>Then the analytics team starts appending every click to the profile document, because it's convenient. A year later, each profile read drags megabytes of click history along. Every click rewrites a document that never stops growing, and the most active users are nearing MongoDB's hard limit of <strong>16 MB per document</strong>. Locality is a bet that you will read and write the unit as a whole. When the bet is wrong, you pay on every access.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Pick the layout whose natural unit matches how you access the data: documents win when you read and write whole trees, relations win when you slice across many records. Because each camp has borrowed the other's best features, the decision is less about which product to install than about how to lay out each piece of data.</p>`,
+          html: `<p>Pick the layout whose natural unit matches how you access the data. Documents win when you read and write whole trees; relations win when you slice across many records. Each camp has borrowed the other's best features, so the decision is less about which product to install than about how to lay out each piece of data.</p>`,
         },
         {
           type: "text",
           html: `<h3>The simpler-code test</h3>
-<p>If your data is genuinely document-shaped, meaning a tree of one-to-many relationships that you usually load all at once, the document model tends to give the simplest application code. A résumé fits: a user owns their positions, their schools and their contact links, and nobody else does. The relational alternative is <strong>shredding</strong>: cutting the tree into one table per kind of child, then reassembling it with joins or several queries on every read. It works, but you get more tables, more mapping code and more ways to get the reassembly wrong.</p>
-<p>Documents have their own awkward spots. You can't point directly at something nested inside one; you have to describe how to get there ("the second entry in the positions array of user 251"), much like an access path in the old hierarchical databases. That's fine while documents stay shallow. Weak join support may not matter either: an app that records timestamped events may never need many-to-many relationships. But for highly interconnected data, documents get awkward, relational joins cope acceptably, and graph models (see <a href="#/ch2/learn/property-graphs">property graphs</a>) fit most naturally.</p>
+<p>If your data is truly document-shaped, the document model tends to give the simplest application code. That means a tree of one-to-many relationships that you usually load all at once. A résumé fits: a user owns their positions, their schools and their contact links, and nobody else does. The relational alternative is <strong>shredding</strong>: cut the tree into one table per kind of child, then reassemble it with joins or several queries on every read. It works, but you get more tables, more mapping code and more ways to get the reassembly wrong.</p>
+<p>Documents have their own awkward spots. You can't point directly at something nested inside one; you have to describe how to get there, like "the second entry in the positions array of user 251". That's much like an access path in the old hierarchical databases, and it's fine while documents stay shallow. Weak join support may not matter either: an app that records timestamped events may never need many-to-many relationships. But for highly interconnected data, documents get awkward, relational joins cope acceptably, and graph models (see <a href="#/ch2/learn/property-graphs">property graphs</a>) fit most naturally.</p>
 <h3>Why one document is one read</h3>
-<p>A document database usually stores each document as one contiguous value: JSON or XML text, or a binary encoding such as MongoDB's <strong>BSON</strong>. That gives it <strong>data locality</strong>. When the application needs the whole profile, the database finds one key and reads one run of bytes, instead of probing an index per table and seeking to wherever each table keeps its rows.</p>`,
+<p>A document database usually stores each document as one contiguous value: JSON or XML text, or a binary encoding such as MongoDB's <strong>BSON</strong>. That gives it <strong>data locality</strong>. When the application needs the whole profile, the database finds one key and reads one run of bytes. It doesn't probe an index per table and seek to wherever each table keeps its rows.</p>`,
         },
         {
           type: "diagram",
@@ -84,19 +90,19 @@ DDIA.registerDeepDive("ch2", {
 <text x="197.5" y="256" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">stored together</text>
 <text x="505" y="256" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">stored together</text>
 </svg>`,
-          caption: "Top: the document is one value on one page, so a page view costs one lookup, while the normalized profile is spread over four tables, each with its own index probe and page read. Bottom: Spanner's interleaved tables give a relational schema the same physical grouping.",
+          caption: "Top: the document is one value on one page, so a page view costs one lookup. The normalized profile is spread over four tables, each with its own index probe and page read. Bottom: Spanner's interleaved tables give a relational schema the same physical grouping.",
         },
         {
           type: "text",
           html: `<h3>What locality costs</h3>
-<p>The win only holds if you need most of the document at once. Reading a single field still makes the database fetch and decode the whole thing, which is wasteful when documents are large. Writes are worse: changing one field usually means writing a new copy of the entire document, because rewriting in place is only easy when the change leaves the encoded document the same size. Hence the standard advice: keep documents fairly small, and avoid write patterns that make a document grow without bound.</p>
-<p>Growth also has a hard edge: at the 16 MB cap, "append every event to the user" stops being slow and starts failing. The usual fix is to give events their own collection, keyed by user ID and timestamp, and to embed only a bounded summary (say, the last ten actions) in the user, which MongoDB's guidance calls the <em>subset pattern</em>.</p>
+<p>The win only holds if you need most of the document at once. Reading a single field still makes the database fetch and decode the whole thing, which is wasteful when documents are large. Writes are worse. Changing one field usually means writing a new copy of the entire document. That's because rewriting in place is only easy when the change leaves the encoded document the same size. Hence the standard advice: keep documents fairly small, and avoid write patterns that make a document grow without bound.</p>
+<p>Growth also has a hard edge: at the 16 MB cap, "append every event to the user" stops being slow and starts failing. The usual fix is to give events their own collection, keyed by user ID and timestamp. Then embed only a bounded summary in the user, say the last ten actions; MongoDB's guidance calls this the <em>subset pattern</em>.</p>
 <p>Putting JSON in a relational column doesn't escape the trade-off. PostgreSQL compresses and/or moves large field values out of the main table once a row would exceed about 2 kB, a mechanism called <strong>TOAST</strong>. A big <code>jsonb</code> value therefore behaves like a blob: reading one key means fetching and decompressing the whole value.</p>
 <h3>Locality without documents</h3>
-<p>Grouping related data physically is a storage decision, not something only the document model can do. Google's <strong>Spanner</strong> lets a relational schema declare a child table <code>INTERLEAVE IN PARENT</code>, so a singer's album rows are stored right after the singer's own row. Oracle's multi-table index cluster tables do something similar, and the <em>column families</em> of Bigtable's data model, also used by Cassandra and HBase, group the data that is read together. Column-oriented storage for analytics is a different kind of locality again, one that Chapter 3 covers.</p>
+<p>Grouping related data physically is a storage decision, not something only the document model can do. Google's <strong>Spanner</strong> lets a relational schema declare a child table <code>INTERLEAVE IN PARENT</code>, so a singer's album rows are stored right after the singer's own row. Oracle's multi-table index cluster tables do something similar. The <em>column families</em> of Bigtable's data model, also used by Cassandra and HBase, group the data that is read together. Column-oriented storage for analytics is a different kind of locality again, one that Chapter 3 covers.</p>
 <h3>The two models are converging</h3>
-<p>Through the 2010s each side quietly adopted the other's best ideas. Relational databases learned to store, index and query JSON: PostgreSQL from 9.2 (with the indexable <code>jsonb</code> in 9.4), MySQL from 5.7, IBM DB2 from 10.5, and the SQL standard from SQL:2016. Document databases moved the other way. RethinkDB supported relational-style joins, and some MongoDB drivers resolve a reference to another document automatically, though by sending a second query from the client: a join, performed slowly and with an extra round-trip. MongoDB later added an in-database join, <code>$lookup</code>, and schema validation.</p>
-<p>The upshot is that a <strong>hybrid</strong> suits many applications: a relational schema for the entities and relationships you query across, plus a JSON column for the genuinely variable part, such as product attributes or user preferences.</p>`,
+<p>Through the 2010s each side quietly adopted the other's best ideas. Relational databases learned to store, index and query JSON. PostgreSQL got there in 9.2, with the indexable <code>jsonb</code> in 9.4. MySQL followed in 5.7, IBM DB2 in 10.5, and the SQL standard in SQL:2016. Document databases moved the other way. RethinkDB supported relational-style joins. Some MongoDB drivers resolve a reference to another document automatically, though by sending a second query from the client. That's a join, performed slowly and with an extra round-trip. MongoDB later added an in-database join, <code>$lookup</code>, and schema validation.</p>
+<p>The upshot is that a <strong>hybrid</strong> suits many applications. Use a relational schema for the entities and relationships you query across, plus a JSON column for the genuinely variable part, such as product attributes or user preferences.</p>`,
         },
         {
           type: "realworld",
@@ -105,25 +111,25 @@ DDIA.registerDeepDive("ch2", {
               org: "MongoDB",
               title: "Unbounded arrays are an anti-pattern",
               tag: "Schema design",
-              html: "MongoDB's manual lists unbounded arrays as a schema-design anti-pattern, warning that they can push a document past the 16 MB limit. Its fixes are the two from this section: embed a small subset (a book's newest reviews) and keep the rest in their own collection, or reference every child by ID.",
+              html: "MongoDB's manual lists unbounded arrays as a schema-design anti-pattern, warning that they can push a document past the 16 MB limit. Its fixes are the two from this section. Embed a small subset, such as a book's newest reviews, and keep the rest in their own collection. Or reference every child by ID.",
             },
             {
               org: "Google Spanner",
               title: "Parent and child rows stored together",
               tag: "Interleaving",
-              html: "A schema can declare a child table <code>INTERLEAVE IN PARENT</code>, storing child rows physically next to their parent (a singer's albums next to the singer): document-like locality inside a relational schema.",
+              html: "A schema can declare a child table <code>INTERLEAVE IN PARENT</code>, storing child rows physically next to their parent (a singer's albums next to the singer). That's document-like locality inside a relational schema.",
             },
             {
               org: "PostgreSQL",
               title: "Big JSON values live out of line",
               tag: "TOAST",
-              html: "Field values that would push a row past roughly 2 kB are compressed and/or stored out of line, so a large <code>jsonb</code> document must be fetched and decompressed in full to read one key.",
+              html: "Field values that would push a row past roughly 2 kB are compressed and/or stored out of line. Reading one key of a large <code>jsonb</code> document therefore means fetching and decompressing the whole thing.",
             },
             {
               org: "Azure Cosmos DB",
               title: "One service, many models",
               tag: "Multi-model",
-              html: "Microsoft pitches its managed database as one service for document, key-value, graph, table and vector data, reached through several APIs: a product built on the convergence trend.",
+              html: "Microsoft pitches its managed database as one service for document, key-value, graph, table and vector data, reached through several APIs. It's a product built on the convergence trend.",
             },
           ],
         },
@@ -145,7 +151,7 @@ DDIA.registerDeepDive("ch2", {
             ["MongoDB schema validation, then <code>$jsonSchema</code>", "Document side", "3.2 (2015), 3.6 (2017)"],
             ["MongoDB multi-document ACID transactions", "Document side", "4.0 (2018), sharded in 4.2 (2019)"],
           ],
-          note: "Versions are first releases of each feature; most have grown considerably since.",
+          note: "Versions are first releases of each feature; most have grown a lot since.",
         },
         {
           type: "compare",
@@ -176,7 +182,8 @@ DDIA.registerDeepDive("ch2", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Expect "Would you store user profiles in MongoDB or PostgreSQL?" A weak answer picks a camp. A strong one starts from access patterns. <em>What unit do we read and write?</em> If it's the whole profile, embed the one-to-many parts for locality. <em>What grows?</em> Unbounded lists (activity, followers) get their own collection or table, because an ever-growing document gets slower to rewrite and eventually hits the 16 MB limit. <em>What's shared?</em> Employers and schools are many-to-one, so reference them by ID. Then note that PostgreSQL with a <code>jsonb</code> column, or MongoDB with <code>$lookup</code> and transactions, can both implement that design, and that a large <code>jsonb</code> value is TOASTed, so the locality trade-off exists inside PostgreSQL too.</p>`,
+          html: `<p>Expect "Would you store user profiles in MongoDB or PostgreSQL?" A weak answer picks a camp. A strong one starts from access patterns. <em>What unit do we read and write?</em> If it's the whole profile, embed the one-to-many parts for locality. <em>What grows?</em> Unbounded lists (activity, followers) get their own collection or table, because an ever-growing document gets slower to rewrite and eventually hits the 16 MB limit. <em>What's shared?</em> Employers and schools are many-to-one, so reference them by ID.</p>
+<p>Then say that either product can implement that design: PostgreSQL with a <code>jsonb</code> column, or MongoDB with <code>$lookup</code> and transactions. Add that a large <code>jsonb</code> value is TOASTed, so the locality trade-off exists inside PostgreSQL too.</p>`,
         },
         {
           type: "quiz",
@@ -188,7 +195,7 @@ DDIA.registerDeepDive("ch2", {
             "The collection silently becomes schema-on-write.",
           ],
           answer: 1,
-          explain: "Locality pays off only when you need most of the document at once. An unbounded array turns every small write into a rewrite of a growing document and every profile read into a large read, and MongoDB will eventually reject the document at 16 MB. A is the tempting half-truth: locality helps the first few reads, then the growth makes every access more expensive. There is no 1,000-element limit on arrays (C), and adding data doesn't change how a database enforces schemas (D).",
+          explain: "Locality pays off only when you need most of the document at once. An unbounded array turns every small write into a rewrite of a growing document, and every profile read into a large read. MongoDB will eventually reject the document at 16 MB. A is the tempting half-truth: locality helps the first few reads, then the growth makes every access more expensive. There is no 1,000-element limit on arrays (C), and adding data doesn't change how a database enforces schemas (D).",
         },
       ],
     },
@@ -200,9 +207,15 @@ DDIA.registerDeepDive("ch2", {
       concepts: ["declarative-vs-imperative-query", "query-optimizer"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Tell the database what result you want, not the steps to fetch it. Then the database picks the strategy, so new indexes and more cores can speed up your query, and moving data around can't break it.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Before relational databases, applications queried IMS and CODASYL with <strong>imperative code</strong>: a program that walked through records in a particular order and decided at each step what to do next (<a href="#/ch2/learn/repeating-history">Document databases are repeating history</a> describes those systems). Code like that freezes one strategy forever. If someone adds an index next year, the program doesn't use it. If the server grows to 32 cores, the program still runs on one. And if the database moves records around to reclaim space, a program that quietly relied on their order can start returning wrong answers without raising any error.</p>
-<p>The trap is just as easy to fall into today. Here is about the most ordinary query there is, find the sharks in a list of animals, written both ways:</p>`,
+          html: `<p>Before relational databases, applications queried IMS and CODASYL with <strong>imperative code</strong>. A program walked through records in a particular order and decided at each step what to do next (<a href="#/ch2/learn/repeating-history">Document databases are repeating history</a> describes those systems). Code like that freezes one strategy forever. If someone adds an index next year, the program doesn't use it. If the server grows to 32 cores, the program still runs on one. And if the database moves records around to reclaim space, a program that quietly relied on their order can start returning wrong answers without raising any error.</p>
+<p>The trap is just as easy to fall into today. Take about the most ordinary query there is, find the sharks in a list of animals. Here it is written both ways:</p>`,
         },
         {
           type: "code",
@@ -229,18 +242,18 @@ SELECT * FROM animals WHERE family = 'Sharks';`,
         {
           type: "text",
           html: `<h3>Two ways to ask</h3>
-<p>The loop is <strong>imperative</strong>: it spells out each operation and the order to run them in. You could step through it in a debugger, watching it test each animal and update its variables. The SQL statement is <strong>declarative</strong>: it states the conditions the result must satisfy (and, if you ask, how to sort, group or aggregate it) and says nothing about how to get there. When Codd proposed the relational model, he wrote queries in relational algebra, where this one is a <em>selection</em>:</p>
+<p>The loop is <strong>imperative</strong>: it spells out each operation and the order to run them in. You could step through it in a debugger, watching it test each animal and update its variables. The SQL statement is <strong>declarative</strong>. It states the conditions the result must satisfy (and, if you ask, how to sort, group or aggregate it) and says nothing about how to get there. When Codd proposed the relational model, he wrote queries in relational algebra, where this one is a <em>selection</em>:</p>
 <span class="formula">sharks = σ<sub>family = 'Sharks'</sub>(animals)</span>
-<p>SQL followed that algebra fairly closely, and that is what makes it optimizable: the expression describes a set of rows, so any algorithm that produces that set is a valid way to run it.</p>
+<p>SQL followed that algebra fairly closely, and that is what makes it optimizable. The expression describes a set of rows, so any algorithm that produces that set is a valid way to run it.</p>
 <h3>What the database gains by not being told how</h3>
 <ul>
 <li><strong>Conciseness.</strong> One line instead of a function, with nothing to get subtly wrong.</li>
 <li><strong>Freedom to improve.</strong> The query hides the implementation, so the database can introduce a new index, a faster join algorithm or a smarter cache, and existing queries speed up unchanged.</li>
-<li><strong>Freedom to reorganize.</strong> The database may move records to reclaim unused space. SQL promises no order unless you write <code>ORDER BY</code>, so no correct query can depend on it, whereas imperative code that walks storage depends on order without saying so.</li>
-<li><strong>Parallelism.</strong> Chips now gain speed mostly by adding cores rather than by running each core faster. The loop prescribes a single sequence of steps, which is hard to split across cores or machines; a declarative query describes only a pattern, so the engine can divide the work among workers.</li>
+<li><strong>Freedom to reorganize.</strong> The database may move records to reclaim unused space. SQL promises no order unless you write <code>ORDER BY</code>, so no correct query can depend on it. Imperative code that walks storage depends on order without saying so.</li>
+<li><strong>Parallelism.</strong> Chips now gain speed mostly by adding cores rather than by running each core faster. The loop prescribes a single sequence of steps, which is hard to split across cores or machines. A declarative query describes only a pattern, so the engine can divide the work among workers.</li>
 <li><strong>Room to optimize.</strong> SQL is deliberately less expressive than a general-purpose language, and that restriction is exactly what lets the optimizer rearrange the work.</li>
 </ul>
-<p>The sandbox below makes these benefits concrete. Both programs search the same 24-row table stored on four pages. You can change the world underneath them (add an index, add cores, reorganize storage) and also "hand-optimize" the loop so it stops as soon as it stops seeing sharks, a shortcut that works only while the sharks happen to be stored next to each other.</p>`,
+<p>The sandbox below makes these benefits concrete. Both programs search the same 24-row table stored on four pages. You can change the world underneath them: add an index, add cores, reorganize storage. You can also "hand-optimize" the loop so it stops as soon as it stops seeing sharks. That shortcut works only while the sharks happen to be stored next to each other.</p>`,
         },
         {
           type: "viz",
@@ -251,9 +264,10 @@ SELECT * FROM animals WHERE family = 'Sharks';`,
         {
           type: "text",
           html: `<h3>What you just saw</h3>
-<p>Every improvement landed on the SQL side for free: the index cut the work from 24 rows to 6, four cores cut the time from 24 ticks to 6, and reorganizing storage didn't change its answer at all. The loop got none of it, because its text <em>is</em> its plan. The hand-optimization is the instructive failure. On the original layout it looked like a pure win. After the reorganization it silently lost four sharks: no error, just a shorter list. That class of bug is exactly what data independence was invented to prevent.</p>
+<p>Every improvement landed on the SQL side for free. The index cut the work from 24 rows to 6, and four cores cut the time from 24 ticks to 6. Reorganizing storage didn't change its answer at all. The loop got none of it, because its text <em>is</em> its plan. The hand-optimization is the instructive failure. On the original layout it looked like a pure win. After the reorganization it silently lost four sharks: no error, just a shorter list. That class of bug is exactly what data independence was invented to prevent.</p>
 <h3>How the optimizer actually chooses</h3>
-<p>A database doesn't use every index it can find. A <strong>cost-based optimizer</strong> estimates the cost of several candidate plans from <strong>statistics</strong> it keeps about each table (row counts, how values are distributed) and picks the cheapest. An index pays off for selective predicates, the ones that match a small fraction of rows. When a predicate matches a large share of the table, reading it sequentially (or using a bitmap scan) is usually cheaper than thousands of random index lookups, so the optimizer ignores the index. Sharks are 25% of the toy table, and a real planner might well choose a sequential scan for them. "Declarative" means the database makes that choice from the data as it is today, not that every index always gets used.</p>
+<p>A database doesn't use every index it can find. A <strong>cost-based optimizer</strong> estimates the cost of several candidate plans and picks the cheapest, working from <strong>statistics</strong> it keeps about each table: row counts, how values are distributed. An index pays off for selective predicates, the ones that match a small fraction of rows.</p>
+<p>When a predicate matches a large share of the table, reading it sequentially (or using a bitmap scan) is usually cheaper than thousands of random index lookups. So the optimizer ignores the index. Sharks are 25% of the toy table, and a real planner might well choose a sequential scan for them. "Declarative" means the database makes that choice from the data as it is today, not that every index always gets used.</p>
 <h3>The same idea in the browser</h3>
 <p>Suppose a site's navigation menu should give the title of the selected item a blue background. CSS needs one rule; the alternative is to walk the DOM yourself:</p>`,
         },
@@ -276,7 +290,7 @@ for (const item of document.getElementsByTagName("li")) {
         },
         {
           type: "text",
-          html: `<p>The script is longer, but length is the smaller problem. When the user selects another item and the <code>selected</code> class moves, the CSS rule follows automatically, while the script leaves the old item blue until somebody writes more code to undo it. And when browsers shipped faster primitives such as <code>getElementsByClassName</code> and <code>querySelectorAll</code>, hand-written traversal code had to be rewritten to benefit, whereas browser vendors could speed up CSS matching underneath every existing stylesheet. For XML documents, XSL with XPath expressions plays the same declarative role.</p>
+          html: `<p>The script is longer, but length is the smaller problem. When the user selects another item and the <code>selected</code> class moves, the CSS rule follows automatically. The script leaves the old item blue until somebody writes more code to undo it. And when browsers shipped faster primitives such as <code>getElementsByClassName</code> and <code>querySelectorAll</code>, hand-written traversal code had to be rewritten to benefit. Browser vendors, by contrast, could speed up CSS matching underneath every existing stylesheet. For XML documents, XSL with XPath expressions plays the same declarative role.</p>
 <p>Keep this distinction in mind for the rest of the chapter. Cypher, SPARQL and Datalog are declarative too; MapReduce, next, sits somewhere in between.</p>`,
         },
         {
@@ -306,14 +320,14 @@ for (const item of document.getElementsByTagName("li")) {
               title: "An optimizer for DataFrames",
               year: "2015",
               tag: "Catalyst",
-              html: "The Catalyst optimizer rewrites declarative DataFrame and SQL queries, for example pushing filters down into the data source, which hand-written RDD code could not get automatically.",
+              html: "The Catalyst optimizer rewrites declarative DataFrame and SQL queries, for example pushing filters down into the data source. Hand-written RDD code could not get that automatically.",
             },
             {
               org: "React",
               title: "Declarative user interfaces",
               year: "2013",
               tag: "Declarative UI",
-              html: "Open-sourced by Facebook, React popularized describing what the UI should look like for a given state and letting the library compute the DOM changes: the same bargain as CSS versus manual DOM manipulation.",
+              html: "Facebook open-sourced React, which popularized describing what the UI should look like for a given state and letting the library compute the DOM changes. It's the same bargain as CSS versus manual DOM manipulation.",
             },
           ],
         },
@@ -338,7 +352,8 @@ for (const item of document.getElementsByTagName("li")) {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Why does it matter that SQL is declarative?" is a common warm-up, and "the database figures it out" is a weak answer. A strong answer names the mechanism: the query describes a result set, so a <strong>cost-based optimizer</strong> can choose access paths and join orders from current statistics, and storage, indexes and parallelism can change underneath without touching application code. That is data independence, Codd's original argument. Then show you know the price: optimizers misestimate, plans can regress after upgrades or statistics changes, and you respond with <code>EXPLAIN ANALYZE</code>, statistics, indexes and, as a last resort, hints or pinned plans. If asked where imperative code still wins, mention logic the query language can't express, which is why databases also run user-defined functions.</p>`,
+          html: `<p>"Why does it matter that SQL is declarative?" is a common warm-up, and "the database figures it out" is a weak answer. A strong answer names the mechanism. The query describes a result set, so a <strong>cost-based optimizer</strong> can choose access paths and join orders from current statistics. Storage, indexes and parallelism can change underneath without touching your code. That is data independence, Codd's original argument.</p>
+<p>Then show you know the price. Optimizers misestimate, plans can regress after upgrades or statistics changes, and you respond with <code>EXPLAIN ANALYZE</code>, statistics, indexes and, as a last resort, hints or pinned plans. If asked where imperative code still wins, mention logic the query language can't express, which is why databases also run user-defined functions.</p>`,
         },
         {
           type: "quiz",
@@ -350,7 +365,7 @@ for (const item of document.getElementsByTagName("li")) {
             "Neither: SQL needs a query hint to use a new index.",
           ],
           answer: 1,
-          explain: "A declarative query leaves the access path to the optimizer, so a new index is considered automatically (and used whenever the statistics say it's cheaper). The loop's code says 'visit every element in order', and nothing can change that without editing it, which rules out A and C. D is a common misconception: hints exist as escape hatches, but optimizers pick up suitable indexes on their own.",
+          explain: "A declarative query leaves the access path to the optimizer, so a new index is considered automatically and used whenever the statistics say it's cheaper. The loop's code says 'visit every element in order', and nothing can change that without editing it. That rules out A and C. D is a common misconception: hints exist as escape hatches, but optimizers pick up suitable indexes on their own.",
         },
       ],
     },
@@ -362,13 +377,19 @@ for (const item of document.getElementsByTagName("li")) {
       concepts: ["mapreduce-querying", "aggregation-pipeline"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>A report over data spread across machines meant writing two functions: one pulls a value from each record, one combines them. They must touch nothing else, so a failed machine can redo its share; SQL-style pipelines later replaced them.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Early document stores such as MongoDB and CouchDB shipped without SQL, yet their users still needed aggregate questions answered. Picture a marine biologist who logs every sighting as a document (date, species, family, number of animals) and wants a monthly report: how many sharks were seen each month? The data may be spread over several machines, so the computation has to travel to where the data lives and run in parallel.</p>
+          html: `<p>Early document stores such as MongoDB and CouchDB shipped without SQL, yet their users still needed aggregate questions answered. Picture a marine biologist who logs every sighting as a document (date, species, family, number of animals) and wants a monthly report. How many sharks were seen each month? The data may be spread over several machines. So the computation has to travel to where the data lives, and run in parallel.</p>
 <p>Google's <strong>MapReduce</strong> model (2004) offered a recipe: write a <code>map</code> function and a <code>reduce</code> function, and the system runs them everywhere. It works, with a catch and a cost. The catch: the functions must be pure, or retries and parallel execution corrupt the result. The cost: two carefully coordinated JavaScript functions are much harder to write, and to optimize, than one <code>GROUP BY</code>.</p>`,
         },
         {
           type: "idea",
-          html: `<p>MapReduce sits between imperative and declarative. You write snippets of code, but because <code>map</code> and <code>reduce</code> are pure functions of their input, the database decides where and in what order to run them, and can simply run them again after a failure. Their awkwardness as an interface is why systems built on MapReduce kept growing declarative, SQL-like languages on top.</p>`,
+          html: `<p>MapReduce sits between imperative and declarative. You write snippets of code, but <code>map</code> and <code>reduce</code> must be pure functions of their input. That lets the database decide where and in what order to run them, and simply run them again after a failure. Their awkwardness as an interface is why systems built on MapReduce kept growing declarative, SQL-like languages on top.</p>`,
         },
         {
           type: "text",
@@ -417,25 +438,26 @@ db.observations.mapReduce(
 <li><strong>Output.</strong> One result per key lands in the <code>monthlySharkReport</code> collection.</li>
 </ol>
 <h3>The rule that makes it work: purity</h3>
-<p><code>map</code> and <code>reduce</code> may look only at the data handed to them. They may not query the database for more, and they may not change anything outside themselves, such as writing a file or bumping a counter somewhere else. In exchange, the database is free to run them on any machine, in any order, as many times as it needs. If a node dies halfway through, its partial output is thrown away and the work is redone; because the same input always gives the same output, nobody can tell.</p>
-<p>Within that rule the functions are still powerful. They're arbitrary code, so <code>map</code> can parse a messy date string, call a library function or compute a derived value that would be awkward to express in a query language.</p>
-<p>The demo below plays the shark report across three shards. It models what the purity rule permits rather than tracing MongoDB's internals: shard B's mapper crashes once and is simply run again. You can then switch to an <em>impure</em> mapper that also bumps a global counter, exactly what the rule forbids (MongoDB doesn't even give these functions database access).</p>`,
+<p><code>map</code> and <code>reduce</code> may look only at the data handed to them. They may not query the database for more, and they may not change anything outside themselves, such as writing a file or bumping a counter somewhere else. In exchange, the database is free to run them on any machine, in any order, as many times as it needs. If a node dies halfway through, its partial output is thrown away and the work is redone. Because the same input always gives the same output, nobody can tell.</p>
+<p>Within that rule the functions can still do a lot. They're arbitrary code, so <code>map</code> can parse a messy date string, call a library function or compute a derived value that a query language would struggle to express.</p>
+<p>The demo below plays the shark report across three shards. It models what the purity rule permits rather than tracing MongoDB's internals: shard B's mapper crashes once and is simply run again. You can then switch to an <em>impure</em> mapper that also bumps a global counter, which is exactly what the rule forbids. MongoDB doesn't even give these functions database access.</p>`,
         },
         {
           type: "viz",
           id: "ch2/mapreduce-purity",
           title: "Why map and reduce must be pure",
-          caption: "Try pressing Play with the pure mapper and shard B's crash turned on, then switch <em>Mapper</em> to <em>Impure</em> and play again. Notice that the reduce output is 10 · 9 · 6 both times, but the side-effect counter ends at 31 instead of 25: the dead attempt's pairs were discarded, its side effect couldn't be.",
+          caption: "Try pressing Play with the pure mapper and shard B's crash turned on, then switch <em>Mapper</em> to <em>Impure</em> and play again. Notice that the reduce output is 10 · 9 · 6 both times, but the side-effect counter ends at 31 instead of 25. The dead attempt's pairs were discarded; its side effect couldn't be.",
         },
         {
           type: "text",
           html: `<h3>Why the impure version lies</h3>
-<p>The database could discard shard B's first attempt because its only output was emitted pairs that never reached a bucket. The global counter is different: the increments happened in the outside world the moment <code>map</code> ran, and nothing can take them back. A side effect inside a retried function runs once per <em>attempt</em>, not once per input, and shows only when something crashes, which makes it hard to catch in testing. The same reasoning returns for batch and stream processors in Chapters 10 and 11.</p>
+<p>The database could discard shard B's first attempt because its only output was emitted pairs that never reached a bucket. The global counter is different: the increments happened in the outside world the moment <code>map</code> ran, and nothing can take them back. A side effect inside a retried function runs once per <em>attempt</em>, not once per input. It shows only when something crashes, which makes it hard to catch in testing. The same reasoning returns for batch and stream processors in Chapters 10 and 11.</p>
 <h3>Reduce can run more than once</h3>
-<p>MongoDB adds a subtlety. For a key with many values it may reduce them in batches, then call <code>reduce</code> again with earlier results mixed in among new values (a <em>re-reduce</em>). It also skips <code>reduce</code> entirely for a key that has only one value. So <code>reduce</code> must return the same kind of value that <code>map</code> emits, and it must give the same answer however the values are grouped and ordered: associative, commutative and idempotent under re-reduction. Summing is safe. Averaging is the classic bug: <code>reduce</code> on <code>[3, 4]</code> returns 3.5, a later call on <code>[3.5, 1, 2]</code> returns about 2.17, but the true average of 3, 4, 1 and 2 is 2.5. The fix is to emit <code>{sum, count}</code> pairs, add both up in <code>reduce</code>, and divide once at the end (MongoDB's <code>finalize</code> option exists for that last step).</p>
+<p>MongoDB adds a subtlety. For a key with many values it may reduce them in batches, then call <code>reduce</code> again with earlier results mixed in among new values (a <em>re-reduce</em>). It also skips <code>reduce</code> entirely for a key that has only one value. So <code>reduce</code> must return the same kind of value that <code>map</code> emits. And it must give the same answer however the values are grouped and ordered: associative, commutative and idempotent under re-reduction.</p>
+<p>Summing is safe. Averaging is the classic bug: <code>reduce</code> on <code>[3, 4]</code> returns 3.5, and a later call on <code>[3.5, 1, 2]</code> returns about 2.17. The true average of 3, 4, 1 and 2 is 2.5. The fix is to emit <code>{sum, count}</code> pairs, add both up in <code>reduce</code>, and divide once at the end (MongoDB's <code>finalize</code> option exists for that last step).</p>
 <h3>A runtime, not a query language</h3>
-<p>MapReduce is a low-level model for spreading computation across a cluster, and higher-level languages can compile down to it: Facebook's Hive turned SQL-like queries into pipelines of MapReduce jobs. But the two aren't tied together. Nothing about SQL confines it to one machine, and many distributed SQL engines never used MapReduce at all; Spark SQL, for instance, compiles queries into Spark's own execution stages.</p>
-<p>Running your own code inside a query isn't unique to MapReduce either: SQL databases run user-defined functions in PL/pgSQL, PL/Python or (with the plv8 extension) JavaScript. The difference is that in MapReduce the code <em>is</em> the query, so the database can see and optimize far less of it, and two carefully coordinated functions are harder to write than one query. MongoDB's answer, in version 2.2, was the <strong>aggregation pipeline</strong>: a declarative query language expressed as a list of JSON stages. The shark report becomes:</p>`,
+<p>MapReduce is a low-level model for spreading computation across a cluster, and higher-level languages can compile down to it. Facebook's Hive turned SQL-like queries into pipelines of MapReduce jobs. But the two aren't tied together. Nothing about SQL confines it to one machine, and many distributed SQL engines never used MapReduce at all. Spark SQL, for instance, compiles queries into Spark's own execution stages.</p>
+<p>Running your own code inside a query isn't unique to MapReduce. SQL databases run user-defined functions in PL/pgSQL, PL/Python or, with the plv8 extension, JavaScript. The difference is that in MapReduce the code <em>is</em> the query, so the database can see and optimize far less of it. And two carefully coordinated functions are harder to write than one query. MongoDB's answer, in version 2.2, was the <strong>aggregation pipeline</strong>: a declarative query language expressed as a list of JSON stages. The shark report becomes:</p>`,
         },
         {
           type: "code",
@@ -449,7 +471,7 @@ db.observations.mapReduce(
       totalAnimals: { $sum: "$numAnimals" }
   } }
 ]);`,
-          caption: "Each stage is a declarative operator, much like a clause of SQL: <code>$match</code> plays <code>WHERE</code> and <code>$group</code> plays <code>GROUP BY</code>. A NoSQL system had, in effect, reinvented SQL with JSON syntax, and because the stages are visible, the database can reorder them and use an index for a leading <code>$match</code>.",
+          caption: "Each stage is a declarative operator, much like a clause of SQL: <code>$match</code> plays <code>WHERE</code> and <code>$group</code> plays <code>GROUP BY</code>. A NoSQL system had, in effect, reinvented SQL with JSON syntax. And because the stages are visible, the database can reorder them and use an index for a leading <code>$match</code>.",
         },
         {
           type: "realworld",
@@ -479,14 +501,14 @@ db.observations.mapReduce(
               title: "SQL compiled to MapReduce",
               year: "2008",
               tag: "Facebook",
-              html: "Built at Facebook and open-sourced in 2008, Hive let analysts write SQL-like HiveQL that was compiled into Hadoop MapReduce jobs: MapReduce as the runtime, SQL as the interface.",
+              html: "Built at Facebook and open-sourced in 2008, Hive let analysts write SQL-like HiveQL that was compiled into Hadoop MapReduce jobs. It's MapReduce as the runtime, SQL as the interface.",
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>MongoDB's own deprecation of map-reduce (above) matches the wider industry: even for very large data, SQL won as the interface while the engines underneath kept changing. Hive and Spark SQL on clusters, Presto/Trino and BigQuery for interactive analytics, and Flink SQL and ksqlDB for streams all let users write declarative queries and leave execution to the engine.</p>`,
+          html: `<p>MongoDB's own deprecation of map-reduce (above) matches the wider industry: even for very large data, SQL won as the interface while the engines underneath kept changing. Hive and Spark SQL run on clusters. Presto/Trino and BigQuery serve interactive analytics. Flink SQL and ksqlDB serve streams. All of them let users write declarative queries and leave execution to the engine.</p>`,
         },
         {
           type: "tradeoffs",
@@ -508,19 +530,20 @@ db.observations.mapReduce(
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A typical prompt: "Why must map and reduce be side-effect-free?" Answer with the mechanism. The framework gets fault tolerance and parallelism by running tasks wherever it likes and re-executing failed (or slow) ones, so a task must produce the same output every time and must not touch the outside world. Then say what breaks otherwise: counters double-count, emails go out twice, external writes duplicate. A strong candidate adds the re-reduce constraint (averages are computed from sums and counts, never by averaging averages) and separates <strong>interface from runtime</strong>: MapReduce is an execution model, and today most people express the same jobs in SQL or a DataFrame API and let an engine such as Spark plan them.</p>`,
+          html: `<p>A typical prompt: "Why must map and reduce be side-effect-free?" Answer with the mechanism. The framework gets fault tolerance and parallelism by running tasks wherever it likes and re-executing failed (or slow) ones. So a task must produce the same output every time and must not touch the outside world. Then say what breaks otherwise: counters double-count, emails go out twice, external writes duplicate.</p>
+<p>For a strong finish, add the re-reduce constraint: averages are computed from sums and counts, never by averaging averages. And separate <strong>interface from runtime</strong>. MapReduce is an execution model, and today most people express the same jobs in SQL or a DataFrame API and let an engine such as Spark plan them.</p>`,
         },
         {
           type: "quiz",
           q: "Why is it safe for the database to re-run a map function after a node fails mid-job?",
           options: [
             "It checkpoints the function's local variables and resumes from them.",
-            "Because map is a pure function of its input document: re-running it emits the same pairs and has no side effects, so the failed attempt's output can simply be discarded.",
+            "Because map is a pure function of its input document. Re-running it emits the same pairs and has no side effects, so the failed attempt's output can simply be discarded.",
             "Because reduce removes duplicate emitted pairs.",
             "Because a mapReduce job always runs on a single machine.",
           ],
           answer: 1,
-          explain: "Determinism plus no side effects make retries invisible: the system throws away the failed attempt's output and runs map again. C is the tempting one, but reduce doesn't deduplicate anything; if both attempts' pairs were kept, the sums would be double-counted. That is why the failed attempt's output is discarded, and why side effects, which can't be discarded, are forbidden.",
+          explain: "Determinism plus no side effects make retries invisible: the system throws away the failed attempt's output and runs map again. C is the tempting one, but reduce doesn't deduplicate anything. If both attempts' pairs were kept, the sums would be double-counted. That is why the failed attempt's output is discarded, and why side effects, which can't be discarded, are forbidden.",
         },
       ],
     },
@@ -532,21 +555,27 @@ db.observations.mapReduce(
       concepts: ["graph-model", "property-graph", "recursive-cte"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>"Who was born in the US and now lives in Europe?" takes a different number of steps for each person, because places nest to different depths. Record each "is inside" link, and a graph query can follow those links as many times as needed.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>As many-to-many relationships come to dominate (who follows whom, which page links to which, which accounts share a phone number), a relational schema sprouts join tables, and some questions need a number of joins that nobody can predict. Take "who was born in the United States and now lives in Europe?" It sounds like two lookups. But one person's birthplace is recorded as a city, another's as a state and a third's as the country itself, so the path from a person to "United States" is 0, 1 or 2 hops long, and the path to "Europe" can be 3.</p>
-<p>A SQL query with a fixed number of joins answers correctly for the depths you planned for and silently drops everyone deeper. When someone later inserts a level into the location hierarchy, it drops even more people, still without an error.</p>`,
+          html: `<p>When many-to-many relationships come to dominate, a relational schema sprouts join tables. Think who follows whom, which page links to which, which accounts share a phone number. And some questions need a number of joins that nobody can predict. Take "who was born in the United States and now lives in Europe?" It sounds like two lookups. But one person's birthplace is recorded as a city, another's as a state and a third's as the country itself. So the path from a person to "United States" is 0, 1 or 2 hops long, and the path to "Europe" can be 3.</p>
+<p>A SQL query with a fixed number of joins answers correctly for the depths you planned for, and silently drops everyone deeper. When someone later inserts a level into the location hierarchy, it drops even more people, still without an error.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Model entities as <strong>vertices</strong> and relationships as labeled <strong>edges</strong> that carry their own properties. A graph query can then follow edges for as many hops as it takes (<code>:WITHIN*0..</code> in Cypher), which is natural in a graph language and possible, though clumsy, in SQL with recursion.</p>`,
+          html: `<p>Model entities as <strong>vertices</strong>, and relationships as labeled <strong>edges</strong> that carry their own properties. A graph query can then follow edges for as many hops as it takes (<code>:WITHIN*0..</code> in Cypher). That's natural in a graph language, and possible in SQL too, though clumsy, with recursion.</p>`,
         },
         {
           type: "text",
           html: `<h3>Vertices and edges</h3>
-<p>A graph has two kinds of object: <strong>vertices</strong> (nodes, entities) and <strong>edges</strong> (relationships, arcs). Classic examples are a social graph of people who know each other, the web graph of pages linking to pages (which PageRank uses to rank search results), and road or rail networks, where routing is a shortest-path search. The vertices needn't be one kind of thing: Facebook keeps a single graph of people, locations, events, check-ins and comments, with edges for friendships, check-ins, comments and attendance.</p>
-<p>Our running example is small. Lucy was born in Idaho; Alain was born in Beaune, France; they are married and live in London. Places nest through <code>WITHIN</code> edges: Idaho within the United States within North America; Beaune within Burgundy within France within Europe; London within England within the United Kingdom within Europe.</p>
+<p>A graph has two kinds of object: <strong>vertices</strong> (nodes, entities) and <strong>edges</strong> (relationships, arcs). Classic examples are a social graph of people who know each other, and the web graph of pages linking to pages, which PageRank uses to rank search results. Road or rail networks are graphs too, where routing is a shortest-path search. The vertices needn't be one kind of thing: Facebook keeps a single graph of people, locations, events, check-ins and comments, with edges for friendships, check-ins, comments and attendance.</p>
+<p>Our running example is small. Lucy was born in Idaho, and Alain in Beaune, France. They are married and live in London. Places nest through <code>WITHIN</code> edges: Idaho sits within the United States, which sits within North America. Beaune sits within Burgundy, then France, then Europe. London sits within England, then the United Kingdom, then Europe.</p>
 <h3>The property graph model</h3>
-<p>In a <strong>property graph</strong> (the model of Neo4j, among others), every vertex has a unique identifier, a set of outgoing edges, a set of incoming edges and a collection of properties (key-value pairs). Every edge has a unique identifier, a <strong>tail</strong> vertex where it starts, a <strong>head</strong> vertex where it ends, a label describing the relationship, and its own properties. (In Neo4j a node can carry several labels; each relationship has exactly one type.) Edges are directed, but queries can follow them either way. Two relational tables can store exactly that:</p>`,
+<p>In a <strong>property graph</strong> (the model of Neo4j, among others), every vertex has a unique identifier. It also has a set of outgoing edges, a set of incoming edges and a collection of properties, and those properties are key-value pairs. Every edge has a unique identifier, a <strong>tail</strong> vertex where it starts, a <strong>head</strong> vertex where it ends, a label describing the relationship, and its own properties. (In Neo4j a node can carry several labels; each relationship has exactly one type.) Edges are directed, but queries can follow them either way. Two relational tables can store exactly that:</p>`,
         },
         {
           type: "diagram",
@@ -637,10 +666,10 @@ CREATE INDEX edges_by_head ON edges (head_vertex);`,
           html: `<h3>Three properties that make graphs flexible</h3>
 <ol>
 <li><strong>Anything can connect to anything.</strong> No schema restricts which kinds of vertex may be associated, so a person can be linked to a city, a company, an allergen or another person.</li>
-<li><strong>Traversal works in both directions.</strong> Given a vertex, the two indexes find its outgoing and incoming edges efficiently, so a query can walk forward (where was Lucy born?) or backward (who was born in Idaho?).</li>
+<li><strong>Traversal works in both directions.</strong> Given a vertex, the two indexes find its outgoing and incoming edges efficiently. So a query can walk forward (where was Lucy born?) or backward (who was born in Idaho?).</li>
 <li><strong>Labels keep many relationships in one graph.</strong> <code>BORN_IN</code>, <code>LIVES_IN</code>, <code>WITHIN</code> and <code>MARRIED</code> share the same tables, yet the model stays clean because every edge says what it means.</li>
 </ol>
-<p>Together these make graphs good at absorbing messy, changing data. Real geography is irregular: France is divided into régions and départements while the US uses states and counties, a country can sit inside another country (England within the United Kingdom), and one record names a city where another names only a state (Lucy's home is a city, her birthplace a state). A graph takes all of it without schema changes. Need food allergies later? Add allergen vertices and an edge from each person to what they're allergic to, and a query can find which foods are safe for whom.</p>
+<p>Together these make graphs good at absorbing messy, changing data. Real geography is irregular. France is divided into régions and départements while the US uses states and counties. A country can sit inside another country, like England within the United Kingdom. And one record names a city where another names only a state: Lucy's home is a city, her birthplace a state. A graph takes all of it without schema changes. Need food allergies later? Add allergen vertices and an edge from each person to what they're allergic to, and a query can find which foods are safe for whom.</p>
 <h3>Cypher: asking with a picture</h3>
 <p><strong>Cypher</strong> is the declarative query language created for Neo4j. Its name comes from a character in <em>The Matrix</em>, not from cryptography. Patterns are drawn with arrows, so <code>(lucy) -[:BORN_IN]-&gt; (idaho)</code> reads exactly like the edge it creates or matches:</p>`,
         },
@@ -671,19 +700,19 @@ RETURN person.name;`,
         },
         {
           type: "text",
-          html: `<p>The <code>MATCH</code> clause describes two paths that start at the same person. <code>[:WITHIN*0..]</code> means "follow a <code>WITHIN</code> edge zero or more times", so it doesn't matter whether the birthplace is the United States itself (0 hops), a state (1) or a city (2). Because the query is declarative, the optimizer picks the strategy: start from every person and climb, or use an index on <code>name</code> to find the two named locations, walk their incoming <code>WITHIN</code> edges downward to collect every place inside them, and intersect the people attached to both sets. Same query text, different plans.</p>
+          html: `<p>The <code>MATCH</code> clause describes two paths that start at the same person. <code>[:WITHIN*0..]</code> means "follow a <code>WITHIN</code> edge zero or more times". So it doesn't matter whether the birthplace is the United States itself at 0 hops, a state at 1, or a city at 2. Because the query is declarative, the optimizer picks the strategy. It can start from every person and climb. Or it can use an index on <code>name</code> to find the two named locations, then walk their incoming <code>WITHIN</code> edges downward to collect every place inside them. Finally it intersects the people attached to both sets. Same query text, different plans.</p>
 <p>The visualization asks that question of a five-person graph in three query styles. Add a level to the hierarchy and watch what each one does.</p>`,
         },
         {
           type: "viz",
           id: "ch2/graph-traversal",
           title: "Born in the US, living in Europe",
-          caption: "Pick a query and press <em>▶ Run query</em>: <em>Cypher *0..</em> first, then <em>SQL, fixed joins</em> with k from 1 up to 3, then turn on <em>Add a level: Greater London</em> and run k = 3 again. Notice that the fixed-join query never raises an error; it just finds fewer people, while Cypher and <em>SQL WITH RECURSIVE</em> find Lucy, Sam and Maya at any depth.",
+          caption: "Pick a query and press <em>▶ Run query</em>: <em>Cypher *0..</em> first, then <em>SQL, fixed joins</em> with k from 1 up to 3, then turn on <em>Add a level: Greater London</em> and run k = 3 again. Notice that the fixed-join query never raises an error. It just finds fewer people, while Cypher and <em>SQL WITH RECURSIVE</em> find Lucy, Sam and Maya at any depth.",
         },
         {
           type: "text",
           html: `<h3>The same question in SQL</h3>
-<p>The fixed-join query encodes a fixed path length: with k = 3 it finds all three people, until Greater London pushes Lucy four levels below Europe and the answer silently shrinks. SQL can follow paths of unknown length with a <strong>recursive common table expression</strong>, written <code>WITH RECURSIVE</code> in PostgreSQL, MySQL 8.0 and SQLite (IBM DB2, Oracle and SQL Server spell it without <code>RECURSIVE</code>). Over the two tables, the emigrants query becomes:</p>`,
+<p>The fixed-join query encodes a fixed path length: with k = 3 it finds all three people. Then Greater London pushes Lucy four levels below Europe, and the answer silently shrinks. SQL can follow paths of unknown length with a <strong>recursive common table expression</strong>. PostgreSQL, MySQL 8.0 and SQLite write it <code>WITH RECURSIVE</code>; IBM DB2, Oracle and SQL Server spell it without <code>RECURSIVE</code>. Over the two tables, the emigrants query becomes:</p>`,
         },
         {
           type: "code",
@@ -727,9 +756,9 @@ JOIN lives_in_europe ON v.vertex_id = lives_in_europe.vertex_id;`,
         },
         {
           type: "text",
-          html: `<p>Read it from the top. <code>in_usa</code> starts with the vertex named United States, and each iteration adds every vertex whose <code>within</code> edge points at something already in the set, until an iteration adds nothing; <code>in_europe</code> does the same from Europe. Two plain CTEs then find who was born in a US place and who lives in a European one, and the final <code>SELECT</code> intersects them. It is correct at any depth, and over 30 lines long against Cypher's four (the book makes the same point with 29 lines to 4). Neither model is wrong; each was designed for a different shape of question.</p>
+          html: `<p>Read it from the top. <code>in_usa</code> starts with the vertex named United States. Each iteration adds every vertex whose <code>within</code> edge points at something already in the set, and it stops when an iteration adds nothing. <code>in_europe</code> does the same from Europe. Two plain CTEs then find who was born in a US place and who lives in a European one. The final <code>SELECT</code> intersects them. It is correct at any depth, and over 30 lines long against Cypher's four. (The book makes the same point with 29 lines to 4.) Neither model is wrong; each was designed for a different shape of question.</p>
 <h3>Cycles, cost and other graph languages</h3>
-<p>Real graphs have cycles, so does an unbounded traversal ever end? Within one <code>MATCH</code>, Cypher never traverses the same relationship twice, so <code>*0..</code> terminates even on cyclic data. Terminating isn't the same as cheap: on a large, dense graph an unbounded pattern can explore an enormous number of paths, so production queries usually bound the depth (<code>*1..4</code>). In SQL, <code>UNION</code> (unlike <code>UNION ALL</code>) discards rows already produced, which also stops a recursive CTE like this one from looping, and PostgreSQL 14 added <code>SEARCH</code> and <code>CYCLE</code> clauses for explicit cycle detection.</p>
+<p>Real graphs have cycles, so does an unbounded traversal ever end? Within one <code>MATCH</code>, Cypher never traverses the same relationship twice, so <code>*0..</code> terminates even on cyclic data. Terminating isn't the same as cheap. On a large, dense graph an unbounded pattern can explore an enormous number of paths, so production queries usually bound the depth (<code>*1..4</code>). In SQL, <code>UNION</code> (unlike <code>UNION ALL</code>) discards rows already produced, which also stops a recursive CTE like this one from looping. PostgreSQL 14 added <code>SEARCH</code> and <code>CYCLE</code> clauses for explicit cycle detection.</p>
 <p>Not every graph language is declarative: <strong>Gremlin</strong> (Apache TinkerPop) is an imperative traversal language. Large-scale graph algorithms such as PageRank, run Pregel-style across a cluster, belong to Chapter 10.</p>`,
         },
         {
@@ -761,14 +790,14 @@ JOIN lives_in_europe ON v.vertex_id = lives_in_europe.vertex_id;`,
               title: "Graph queries get a standard",
               year: "2023 / 2024",
               tag: "Standards",
-              html: "SQL:2023 introduced SQL/PGQ for property-graph queries over relational tables, and in April 2024 ISO published GQL (ISO/IEC 39075), the first new ISO database query language standard since SQL.",
+              html: "SQL:2023 introduced SQL/PGQ for property-graph queries over relational tables. In April 2024, ISO published GQL (ISO/IEC 39075), the first new ISO database query language standard since SQL.",
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Graph queries are being folded into SQL itself. <strong>SQL:2023</strong> added SQL/PGQ (Part 16), a standard way to declare a property-graph view over existing relational tables and query it with <code>MATCH</code> patterns. In April 2024 ISO published <strong>GQL</strong> (ISO/IEC 39075), a dedicated graph query language strongly influenced by Cypher, which Neo4j had opened up as openCypher in 2015. Managed services hedge across models: Amazon Neptune accepts Gremlin, openCypher and SPARQL queries.</p>`,
+          html: `<p>Graph queries are being folded into SQL itself. <strong>SQL:2023</strong> added SQL/PGQ (Part 16), a standard way to declare a property-graph view over existing relational tables and query it with <code>MATCH</code> patterns. In April 2024 ISO published <strong>GQL</strong> (ISO/IEC 39075), a dedicated graph query language strongly influenced by Cypher. Neo4j had opened Cypher up as openCypher in 2015. Managed services hedge across models: Amazon Neptune accepts Gremlin, openCypher and SPARQL queries.</p>`,
         },
         {
           type: "tradeoffs",
@@ -790,7 +819,7 @@ JOIN lives_in_europe ON v.vertex_id = lives_in_europe.vertex_id;`,
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design friend-of-friend recommendations" or "find accounts linked to a known fraudster" are graph questions in disguise. Name the shape first: variable-depth traversal over many-to-many relationships. Then weigh options honestly: a graph database (Neo4j, Neptune) with Cypher or Gremlin, or an <code>edges</code> table indexed on both endpoints plus <code>WITH RECURSIVE</code>, often enough when depth is shallow and bounded. Mention cycles, depth limits and <em>supernodes</em> (a celebrity with millions of edges) that blow up every traversal through them. Don't claim graph databases are always faster than joins; it depends on depth, fan-out and indexes.</p>`,
+          html: `<p>"Design friend-of-friend recommendations" or "find accounts linked to a known fraudster" are graph questions in disguise. Name the shape first: variable-depth traversal over many-to-many relationships. Then weigh options honestly. A graph database (Neo4j, Neptune) with Cypher or Gremlin is one. The other is an <code>edges</code> table indexed on both endpoints plus <code>WITH RECURSIVE</code>, which is often enough when depth is shallow and bounded. Mention cycles, depth limits and <em>supernodes</em> (a celebrity with millions of edges) that blow up every traversal through them. Don't claim graph databases are always faster than joins; it depends on depth, fan-out and indexes.</p>`,
         },
         {
           type: "quiz",
@@ -802,7 +831,7 @@ JOIN lives_in_europe ON v.vertex_id = lives_in_europe.vertex_id;`,
             "It returns duplicate rows for the new county level.",
           ],
           answer: 1,
-          explain: "A fixed number of joins encodes a fixed path length. The query is still valid SQL, so there's no error (A); it simply stops one level short of the country for everyone whose path grew. Declarative doesn't mean depth-agnostic (C): you have to ask for variable-length traversal explicitly, with WITH RECURSIVE in SQL or *0.. in Cypher.",
+          explain: "A fixed number of joins encodes a fixed path length. The query is still valid SQL, so there's no error (A). It simply stops one level short of the country for everyone whose path grew. Declarative doesn't mean depth-agnostic (C): you have to ask for variable-length traversal explicitly, with WITH RECURSIVE in SQL or *0.. in Cypher.",
         },
       ],
     },
@@ -814,18 +843,24 @@ JOIN lives_in_europe ON v.vertex_id = lives_in_europe.vertex_id;`,
       concepts: ["triple-store-rdf-sparql", "datalog", "codasyl-network-model"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Write every fact as three parts: a thing, a link, and a value or another thing. Unique names let separate datasets merge without clashes, and a rule defined once can be reused and repeated until nothing new turns up.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>Two organizations decide to merge their knowledge graphs. Both use a predicate called <code>name</code>, but one means legal name and the other display name. Both have a vertex called <code>lucy</code>, and they are different people. Merge naively and you silently fuse two people into one and blend two meanings of the same word.</p>
-<p>A second pain lives inside a single dataset: the "is X somewhere inside Y?" recursion from the previous section is restated in every query that needs it (<code>*0..</code> in Cypher, a 30-line CTE in SQL), with no way to define it once, name it and reuse it. Triple-stores attack the first problem by reducing every statement to <em>(subject, predicate, object)</em> and naming things with globally unique URIs. Datalog attacks the second by treating data as facts and queries as named rules that derive new facts, rules that can call other rules, including themselves.</p>`,
+<p>A second pain lives inside a single dataset. The "is X somewhere inside Y?" recursion from the previous section has to be restated in every query that needs it. In Cypher that means <code>*0..</code> each time; in SQL, a 30-line CTE. There is no way to define it once, name it and reuse it. Triple-stores attack the first problem by reducing every statement to <em>(subject, predicate, object)</em> and naming things with globally unique URIs. Datalog attacks the second by treating data as facts and queries as named rules that derive new facts. Those rules can call other rules, including themselves.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Any graph can be flattened into three-part facts. Once data is facts, a query can be a set of <strong>rules</strong> that derive new facts, and a recursive rule handles variable depth by being applied round after round until a round adds nothing new.</p>`,
+          html: `<p>Any graph can be flattened into three-part facts. Once data is facts, a query can be a set of <strong>rules</strong> that derive new facts. A recursive rule handles variable depth by being applied round after round until a round adds nothing new.</p>`,
         },
         {
           type: "text",
           html: `<h3>Everything is a triple</h3>
-<p>A <strong>triple-store</strong> holds all information as statements of the form <em>(subject, predicate, object)</em>, such as <em>(Jim, likes, bananas)</em>. The subject plays the role of a vertex. The object is one of two things:</p>
+<p>A <strong>triple-store</strong> holds all data as statements of the form <em>(subject, predicate, object)</em>, such as <em>(Jim, likes, bananas)</em>. The subject plays the role of a vertex. The object is one of two things:</p>
 <ul>
 <li>A <strong>primitive value</strong>, such as a string or a number. Then predicate and object together are a property of the subject: <em>(lucy, age, 33)</em> is like a vertex with the property <code>{age: 33}</code>.</li>
 <li><strong>Another vertex</strong>. Then the triple is an edge: <em>(lucy, marriedTo, alain)</em> has <code>lucy</code> as its tail, <code>marriedTo</code> as its label and <code>alain</code> as its head.</li>
@@ -896,10 +931,10 @@ _:europe   a :Location ; :name "Europe" .
         },
         {
           type: "text",
-          html: `<p><strong>Turtle</strong> is a compact text format for triples and a subset of Notation3 (N3). Names such as <code>_:lucy</code> are blank-node labels that only mean something inside this file; <code>a</code> is shorthand for "is of type"; and a semicolon lets several predicate-object pairs share one subject. RDF can also be written as RDF/XML, which says the same thing far more verbosely.</p>
+          html: `<p><strong>Turtle</strong> is a compact text format for triples and a subset of Notation3 (N3). Names such as <code>_:lucy</code> are blank-node labels that only mean something inside this file. The shorthand <code>a</code> means "is of type", and a semicolon lets several predicate-object pairs share one subject. RDF can also be written as RDF/XML, which says the same thing far more verbosely.</p>
 <h3>The semantic web, and why triples outlived it</h3>
-<p>Triples are the data model of <strong>RDF</strong> (the Resource Description Framework), designed for the <em>semantic web</em>: the early-2000s idea that websites would publish machine-readable data alongside their pages, so data from many sites could combine into one "web of data". That vision was overhyped and never arrived at the scale imagined, but triples work fine as an application's internal data model regardless.</p>
-<p>RDF's answer to the merge problem is its naming. Predicates (and often subjects) are <strong>URIs</strong>, such as <code>&lt;http://my-company.example/ns#within&gt;</code>, so your <code>within</code> can't collide with somebody else's when datasets are combined. The URI needn't resolve to anything; it's just a globally unique name under a domain you control, shortened with a <code>PREFIX</code> declaration.</p>
+<p>Triples are the data model of <strong>RDF</strong>, the Resource Description Framework. RDF was designed for the <em>semantic web</em>: the early-2000s idea that websites would publish machine-readable data alongside their pages. Data from many sites could combine into one "web of data". That vision was overhyped and never arrived at the scale imagined. But triples work fine as an app's internal data model regardless.</p>
+<p>RDF's answer to the merge problem is its naming. Predicates (and often subjects) are <strong>URIs</strong>, such as <code>&lt;http://my-company.example/ns#within&gt;</code>, so your <code>within</code> can't collide with somebody else's when datasets are combined. The URI needn't resolve to anything. It's just a globally unique name under a domain you control, shortened with a <code>PREFIX</code> declaration.</p>
 <h3>SPARQL</h3>
 <p><strong>SPARQL</strong> (pronounced "sparkle") is the query language for RDF triple-stores. It predates Cypher, and Cypher borrowed its pattern matching from SPARQL, which is why the two look alike. Here is the emigrants question once more:</p>`,
         },
@@ -916,7 +951,7 @@ SELECT ?personName WHERE {
   ?person :livesIn / :within* ?eu .
   ?eu     :name "Europe" .
 }`,
-          caption: "<code>:bornIn / :within*</code> is a <em>property path</em>: one <code>bornIn</code> edge followed by zero or more <code>within</code> edges, the same idea as Cypher's <code>*0..</code>. There's no separate syntax for properties: <code>?us :name \"United States\"</code> matches a property exactly the way <code>:within</code> matches an edge, because in RDF both are just predicates.",
+          caption: "<code>:bornIn / :within*</code> is a <em>property path</em>: one <code>bornIn</code> edge followed by zero or more <code>within</code> edges, the same idea as Cypher's <code>*0..</code>. There's no separate syntax for properties. <code>?us :name \"United States\"</code> matches a property exactly the way <code>:within</code> matches an edge, because in RDF both are just predicates.",
         },
         {
           type: "text",
@@ -951,7 +986,7 @@ SELECT ?personName WHERE {
         {
           type: "text",
           html: `<h3>Datalog: queries as rules</h3>
-<p><strong>Datalog</strong> predates both SPARQL and Cypher by decades: it was a major database research topic in the 1980s, and it is a subset of Prolog, the logic-programming language. Most engineers never write it, yet later query languages build on its ideas, and it has practical users: Datomic uses Datalog as its query language, and Cascalog brought a Datalog-style language to Hadoop.</p>
+<p><strong>Datalog</strong> predates both SPARQL and Cypher by decades. It was a major database research topic in the 1980s, and it is a subset of Prolog, the logic-programming language. Most engineers never write it, yet later query languages build on its ideas. It has practical users too: Datomic uses Datalog as its query language, and Cascalog brought a Datalog-style language to Hadoop.</p>
 <p>Datalog's data model is the triple again, written <code>predicate(subject, object)</code>. The difference lies in how you query. Instead of writing one big pattern, you define <strong>rules</strong> that derive new facts from existing ones. Read <code>:-</code> as "if" and commas as "and"; capitalized words are variables and lowercase words are constants.</p>`,
         },
         {
@@ -990,21 +1025,22 @@ migrated(Name, BornIn, LivingIn) :-
         },
         {
           type: "text",
-          html: `<p>Rules 1 and 2 define, once and under a name, the "somewhere inside" relationship that the Cypher and SQL versions each had to restate; Rule 3 then uses it twice, the way code calls a function. (As written, Rule 1 also fires for people, deriving facts such as <code>within_recursive(lucy, 'Lucy')</code>. That's harmless, because Rule 3 only asks about birthplaces and residences.)</p>
+          html: `<p>Rules 1 and 2 define, once and under a name, the "somewhere inside" relationship that the Cypher and SQL versions each had to restate. Rule 3 then uses it twice, the way code calls a function. (As written, Rule 1 also fires for people, deriving facts such as <code>within_recursive(lucy, 'Lucy')</code>. That's harmless, because Rule 3 only asks about birthplaces and residences.)</p>
 <h3>Evaluation: rounds until nothing changes</h3>
-<p>Evaluation runs bottom-up. A rule fires whenever facts matching its right-hand side exist, and the facts it derives can make rules fire again, including the rule that produced them. Each round pushes knowledge one level further up the hierarchy. When a round derives nothing new, evaluation has reached a <strong>fixpoint</strong> and stops. No depth limit is needed: pure Datalog has no function symbols, so it can't invent new values, and the set of derivable facts is finite. Predicates are evaluated in dependency order, so <code>within_recursive</code> reaches its fixpoint before <code>migrated</code>, which depends on it, is computed. The scenario below plays this one round at a time, for two people, Lucy and Sam.</p>`,
+<p>Evaluation runs bottom-up. A rule fires whenever facts matching its right-hand side exist, and the facts it derives can make rules fire again, including the rule that produced them. Each round pushes knowledge one level further up the hierarchy. When a round derives nothing new, evaluation has reached a <strong>fixpoint</strong> and stops.</p>
+<p>No depth limit is needed: pure Datalog has no function symbols, so it can't invent new values, and the set of derivable facts is finite. Predicates are evaluated in dependency order: <code>within_recursive</code> reaches its fixpoint first, and only then is <code>migrated</code>, which depends on it, computed. The scenario below plays this one round at a time, for two people, Lucy and Sam.</p>`,
         },
         {
           type: "viz",
           id: "ch2/datalog-fixpoint",
           title: "Datalog rules reach a fixpoint",
-          caption: "Try pressing Play and watching the staircase: round 1 gives each place its own name, every later round climbs one level, and round 5 derives nothing. Then turn on <em>Add a level: Ada County</em> and play again. Notice that it simply takes one more round; nothing in the rules mentions depth.",
+          caption: "Try pressing Play and watching the staircase: round 1 gives each place its own name, every later round climbs one level, and round 5 derives nothing. Then turn on <em>Add a level: Ada County</em> and play again. Notice that it simply takes one more round. Nothing in the rules mentions depth.",
         },
         {
           type: "text",
           html: `<h3>Smarter evaluation, and the bridge back to SQL</h3>
-<p>The staircase you watched is <strong>semi-naive evaluation</strong>: each round applies the recursive rule only to facts that were new in the previous round, rather than re-deriving everything. Even so, pure bottom-up evaluation derives far more than the query needs (Lucy migrated from Idaho to London, from North America to the United Kingdom, and every other combination), so real engines use rewrites such as <strong>magic sets</strong> to push the query's constants into the rules and derive only facts that could contribute to the answer.</p>
-<p>The same machinery explains the recursive CTE from the previous section. PostgreSQL documents <code>WITH RECURSIVE</code> as a loop over a <em>working table</em> holding only the previous iteration's rows: each step joins those rows (not the whole result so far) against the edges, and the loop stops when a step produces nothing. That is semi-naive fixpoint evaluation, in SQL.</p>
+<p>The staircase you watched is <strong>semi-naive evaluation</strong>. Each round applies the recursive rule only to facts that were new in the previous round, rather than re-deriving everything. Even so, pure bottom-up evaluation derives far more than the query needs. It derives that Lucy migrated from Idaho to London, from North America to the United Kingdom, and every other combination. So real engines use rewrites such as <strong>magic sets</strong> to push the query's constants into the rules, and derive only facts that could contribute to the answer.</p>
+<p>The same machinery explains the recursive CTE from the previous section. PostgreSQL documents <code>WITH RECURSIVE</code> as a loop over a <em>working table</em> holding only the previous iteration's rows. Each step joins those rows (not the whole result so far) against the edges, and the loop stops when a step produces nothing. That is semi-naive fixpoint evaluation, in SQL.</p>
 <p>The trade-off: for a quick one-off question, a single Cypher or SPARQL pattern is handier. Datalog pays off as the logic grows, because rules compose like functions: once <code>within_recursive</code> exists, every later query can build on it.</p>`,
         },
         {
@@ -1014,7 +1050,7 @@ migrated(Name, BornIn, LivingIn) :-
               org: "Wikidata",
               title: "A public SPARQL endpoint",
               tag: "RDF + SPARQL",
-              html: "Wikidata exposes its whole knowledge graph as RDF and runs a public SPARQL endpoint, the Wikidata Query Service, where queries routinely use property paths such as \"subclass of*\" for variable-depth traversal.",
+              html: "Wikidata exposes its whole knowledge graph as RDF and runs a public SPARQL endpoint, the Wikidata Query Service. Queries there often use property paths such as \"subclass of*\" for variable-depth traversal.",
             },
             {
               org: "schema.org and JSON-LD",
@@ -1035,14 +1071,14 @@ migrated(Name, BornIn, LivingIn) :-
               title: "Code as a database of facts",
               year: "2019",
               tag: "Code analysis",
-              html: "After acquiring Semmle, GitHub offers CodeQL, which treats source code as a database of facts and queries it with QL, a logic language descended from Datalog, to find vulnerability patterns.",
+              html: "After acquiring Semmle, GitHub offers CodeQL. It treats source code as a database of facts and queries it with QL, a logic language descended from Datalog, to find vulnerability patterns.",
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Both ideas outlived their hype in narrower forms. Datalog found a second home in program analysis: besides CodeQL, <strong>Soufflé</strong> is a Datalog engine built for static analysis, because "which values can flow to this call?" is a recursive question over facts extracted from code. The semantic web never became one web of data, but schema.org markup and Wikidata made triples routine. RDF is still evolving, too: the W3C is standardizing statements about statements (RDF-star) as part of RDF 1.2.</p>`,
+          html: `<p>Both ideas outlived their hype in narrower forms. Datalog found a second home in program analysis. Besides CodeQL, <strong>Soufflé</strong> is a Datalog engine built for static analysis, because "which values can flow to this call?" is a recursive question over facts extracted from code. The semantic web never became one web of data, but schema.org markup and Wikidata made triples routine. RDF is still evolving, too: the W3C is standardizing statements about statements (RDF-star) as part of RDF 1.2.</p>`,
         },
         {
           type: "tradeoffs",
@@ -1064,7 +1100,7 @@ migrated(Name, BornIn, LivingIn) :-
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Triple-stores and Datalog are rarely the expected answer, but they show depth when the prompt is "build a knowledge graph" or "merge entity data from several sources". Mention that RDF names things with URIs so independent datasets merge without clashes, that SPARQL property paths (<code>:within*</code>) handle variable depth, and that property graphs and RDF are two encodings of one idea, differing mainly in how conveniently edges carry properties and how names are scoped. If recursion comes up, explain fixpoint evaluation (apply rules until a round adds nothing), which is also how <code>WITH RECURSIVE</code> runs.</p>`,
+          html: `<p>Triple-stores and Datalog are rarely the expected answer, but they show depth when the prompt is "build a knowledge graph" or "merge entity data from several sources". A good answer goes like this. RDF names things with URIs, so independent datasets merge without clashes. SPARQL property paths (<code>:within*</code>) handle variable depth. And property graphs and RDF are two encodings of one idea; they differ mainly in how conveniently edges carry properties, and in how names are scoped. If recursion comes up, explain fixpoint evaluation: apply rules until a round adds nothing. That is also how <code>WITH RECURSIVE</code> runs.</p>`,
         },
         {
           type: "quiz",
@@ -1082,12 +1118,12 @@ migrated(Name, BornIn, LivingIn) :-
     },
   ],
   takeaways: [
-    "Choose the data model by the <strong>shape of your relationships</strong>: trees of one-to-many data fit documents, many-to-one and many-to-many fit relational joins, and variable-depth, anything-to-anything connections fit graphs.",
-    "Document <strong>locality</strong> is a win only when you read and write whole trees; shared, changeable facts (employers, regions) belong in one place behind an ID, which pulls you back toward joins.",
+    "Choose the data model by the <strong>shape of your relationships</strong>: trees of one-to-many data fit documents. Many-to-one and many-to-many fit relational joins. Variable-depth, anything-to-anything connections fit graphs.",
+    "Document <strong>locality</strong> is a win only when you read and write whole trees. Shared, changeable facts (employers, regions) belong in one place behind an ID, which pulls you back toward joins.",
     "<strong>Schemaless means schema-on-read</strong>: the schema moves from the database into every reader. Schema changes get cheap, but bad and old shapes surface late and far away.",
-    "<strong>Declarative queries</strong> let the database change how without you changing what: new indexes, more cores and reorganized storage help SQL automatically, while imperative code is frozen and can silently break.",
-    "MapReduce is a good <strong>runtime</strong> and an awkward <strong>interface</strong>; map and reduce must be pure so retries are safe, and the systems that offered it grew declarative languages on top.",
-    "Graph languages (Cypher's <code>*0..</code>, SPARQL property paths, Datalog recursive rules) handle <strong>unknown-depth traversal</strong> natively; SQL can with <code>WITH RECURSIVE</code>, but a fixed number of joins silently misses deeper paths.",
+    "<strong>Declarative queries</strong> let the database change how without you changing what. New indexes, more cores and reorganized storage help SQL automatically, while imperative code is frozen and can silently break.",
+    "MapReduce is a good <strong>runtime</strong> and an awkward <strong>interface</strong>. Map and reduce must be pure so retries are safe, and the systems that offered it grew declarative languages on top.",
+    "Graph languages (Cypher's <code>*0..</code>, SPARQL property paths, Datalog recursive rules) handle <strong>unknown-depth traversal</strong> natively. SQL can too, with <code>WITH RECURSIVE</code>, but a fixed number of joins silently misses deeper paths.",
     "History rhymes: document databases repeat IMS's nesting, and graph databases avoid CODASYL's mistakes. The lasting lesson is that the <strong>system, not the programmer, should choose access paths</strong>.",
     "The models are <strong>converging</strong> (JSON in PostgreSQL, joins and transactions in MongoDB, graph queries in SQL:2023), so ask how you'll query the data, not which camp you belong to.",
   ],
@@ -1097,7 +1133,7 @@ migrated(Name, BornIn, LivingIn) :-
     { to: "ch4", html: "Schema evolution one layer down: JSON vs binary encodings, backward and forward compatibility, and Avro's writer's and reader's schemas, which mirror schema-on-write vs schema-on-read." },
     { to: "ch6", html: "Partitioning documents by key keeps a tree on one node, but denormalized copies and secondary indexes span partitions." },
     { to: "ch7", html: "Denormalized copies need atomic multi-record updates: multi-document transactions, ACID and isolation levels are covered there." },
-    { to: "ch10", html: "MapReduce as a distributed batch engine (shuffle, joins, fault tolerance) and large-scale graph processing (Pregel, PageRank), where graphs prove hard to partition: hash placement sends most messages across the network." },
+    { to: "ch10", html: "MapReduce as a distributed batch engine (shuffle, joins, fault tolerance) and large-scale graph processing (Pregel, PageRank). Graphs prove hard to partition there: hash placement sends most messages across the network." },
     { to: "ch11", html: "Keeping polyglot stores in sync with change data capture and event logs instead of dual writes." },
     { to: "ch12", html: "Denormalized views as derived data, and the \"unbundled database\" that composes specialized stores: the logical conclusion of polyglot persistence." },
   ],

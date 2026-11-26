@@ -8,21 +8,23 @@ DDIA.registerDeepDive("ch12", {
       kicker: "Correctness",
       concepts: ["enforcing-constraints-on-streams", "uniqueness-requires-consensus", "multi-partition-request-processing"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Some rules must never break: one owner per username, no money lost in a transfer. You can enforce them without a slow multi-database transaction, by queuing every request that could clash and deciding them one at a time.</p>` },
         {
           type: "problem",
-          html: `<p>Imagine two people, one in Frankfurt and one in Virginia, signing up for the username <code>alice</code> within the same 50 ms. Each region checks its own replica, finds the name free, shows "Welcome, alice" and sends a confirmation email. An hour later, asynchronous replication carries each region's write to the other, and the system discovers two accounts with one name. One of them now has to be taken away from someone who was told it was theirs.</p>
-<p>Some rules can't bend like this: a concert seat is sold once, a prepaid wallet never goes below zero, a transfer neither creates nor destroys money. Inside one database you would reach for a <code>UNIQUE</code> constraint or a transaction. But the architecture of this chapter has no single database. Data lives in partitioned logs and the views derived from them, and a transfer touches two accounts on two partitions. The textbook fix, atomic commit across partitions with two-phase commit (2PC), brings back the blocking coordinator, the cross-partition locks and the tight coupling that the log was supposed to remove.</p>`,
+          html: `<p>Imagine two people, one in Frankfurt and one in Virginia, signing up for the username <code>alice</code> within the same 50 ms. Each region checks its own replica and finds the name free. Each shows "Welcome, alice" and sends a confirmation email. An hour later, asynchronous replication carries each region's write to the other, and the system discovers two accounts with one name. One of them now has to be taken away from someone who was told it was theirs.</p>
+<p>Some rules can't bend like this: a concert seat is sold once, a prepaid wallet never goes below zero, and a transfer neither creates nor destroys money.</p>
+<p>Inside one database you would reach for a <code>UNIQUE</code> constraint or a transaction. But the architecture of this chapter has no single database. Data lives in partitioned logs and the views derived from them, and a transfer touches two accounts on two partitions. The textbook fix is atomic commit across partitions with two-phase commit (2PC). It brings back the blocking coordinator, the cross-partition locks and the tight coupling that the log was supposed to remove.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Turn the constraint check into <strong>sequential processing of one log partition</strong>. Route every request that could conflict to the same partition, let a single-threaded processor decide in log order, and break multi-partition operations into deterministic messages tagged with a request ID, which each downstream partition applies <strong>idempotently</strong>.</p>`,
+          html: `<p>Turn the constraint check into <strong>sequential processing of one log partition</strong>. Route every request that could conflict to the same partition. Let a single-threaded processor decide them in log order. Break any multi-partition operation into deterministic messages tagged with a request ID. Each downstream partition applies those messages <strong>idempotently</strong>, meaning a repeated message changes nothing the second time.</p>`,
         },
         {
           type: "text",
           html: `<h3>Uniqueness is a consensus problem</h3>
-<p>When several requests claim the same username at once, the system has to pick one winner and reject the rest, and every part of the system has to agree on who won. Choosing one value among competing proposals so that everyone agrees is the <strong>consensus</strong> problem of <a href="#/ch9/learn/consensus">Chapter 9</a>. You can't enforce uniqueness without solving it somewhere.</p>
-<p>The usual way to solve it is to funnel every request for a given value through one node that makes the decision. A single leader counts (and if that leader fails over automatically, the election that picks its successor is itself consensus). That doesn't mean one machine for the whole system: <strong>partition by the value that must be unique</strong>. Hash the username, the seat ID or the product SKU, and each partition owns a slice of the values. Partitions decide in parallel; within a partition there is exactly one decision point.</p>
-<p>What this rules out is asynchronous multi-leader replication, the setup in the Frankfurt and Virginia story. Each leader accepts writes locally and tells the others later, so two leaders can each accept conflicting writes before either hears about the other. If you want to reject a violating write <em>before</em> acknowledging it, some synchronous coordination with the decision point is unavoidable.</p>`,
+<p>When several requests claim the same username at once, the system has to pick one winner and reject the rest. Every part of the system has to agree on who won. Choosing one value among competing proposals so that everyone agrees is the <strong>consensus</strong> problem of <a href="#/ch9/learn/consensus">Chapter 9</a>. You can't enforce uniqueness without solving it somewhere.</p>
+<p>The usual way to solve it is to funnel every request for a given value through one node that makes the decision. A single leader is enough. If that leader fails over automatically, the election that picks its successor is itself consensus. That doesn't mean one machine for the whole system. Instead, <strong>partition by the value that must be unique</strong>. Hash the username, the seat ID or the product SKU, and each partition owns a slice of the values. Partitions decide in parallel, and within a partition there is exactly one decision point.</p>
+<p>This rules out asynchronous multi-leader replication, the setup in the Frankfurt and Virginia story. Each leader accepts writes locally and tells the others later. So two leaders can each accept conflicting writes before either hears about the other. If you want to reject a violating write <em>before</em> acknowledging it, some synchronous coordination with the decision point is unavoidable.</p>`,
         },
         {
           type: "diagram",
@@ -102,42 +104,42 @@ DDIA.registerDeepDive("ch12", {
 <rect x="190" y="396" width="150" height="28" rx="14" style="fill: var(--viz-bad-soft); stroke: var(--viz-bad)"/>
 <text x="265" y="415" font-size="12" text-anchor="middle">2: rejected, taken</text>
 </svg>`,
-          caption: "With async multi-leader replication, each datacenter checks only its own copy, so both accept the name, and the conflict surfaces after both users were told yes. With one log partition, both claims land in the same ordered log, and one processor reading them in order rejects the second before anyone is told anything.",
+          caption: "With async multi-leader replication, each datacenter checks only its own copy. Both accept the name, and the conflict surfaces after both users were told yes. With one log partition, both claims land in the same ordered log. One processor reads them in order and rejects the second before anyone is told anything.",
         },
         {
           type: "text",
           html: `<h3>Uniqueness through a log</h3>
-<p>A log partition gives you that single decision point almost for free. Every consumer of a partition sees its messages in the same order: a partitioned log is <strong>total order broadcast</strong> per partition, which <a href="#/ch9/learn/total-order-broadcast">Chapter 9</a> showed is equivalent to consensus. So send each "claim username" request to the partition chosen by hashing the username, and give that partition one stream processor that reads it sequentially, on a single thread.</p>
-<p>For each request, the processor checks its local state ("is <code>alice</code> already taken?"), records the claim if the name is free, and emits a <em>success</em> or <em>rejection</em> event to an output stream, tagged with the request's ID. The client that submitted the request waits for the outcome event carrying its ID before it tells the user anything. The second claim for <code>alice</code> is always read after the first, so it is always the one rejected, and nobody is ever welcomed by mistake.</p>
-<p>Nothing here is specific to usernames. The pattern works for any constraint whose conflicting writes can be routed to one partition and decided one at a time: seats in a venue partitioned by event, stock levels partitioned by SKU, a wallet balance partitioned by account.</p>
+<p>A log partition gives you that single decision point almost for free. Every consumer of a partition sees its messages in the same order. That makes a partitioned log <strong>total order broadcast</strong> per partition, which <a href="#/ch9/learn/total-order-broadcast">Chapter 9</a> showed is equivalent to consensus. So send each "claim username" request to the partition chosen by hashing the username. Give that partition one stream processor that reads it sequentially, on a single thread.</p>
+<p>For each request, the processor checks its local state: is <code>alice</code> already taken? If the name is free, it records the claim. It then emits a <em>success</em> or <em>rejection</em> event to an output stream, tagged with the request's ID. The client that submitted the request waits for the outcome event carrying its ID before it tells the user anything. The second claim for <code>alice</code> is always read after the first, so it is always the one rejected. Nobody is ever welcomed by mistake.</p>
+<p>Nothing here is specific to usernames. The pattern works for any constraint whose conflicting writes can be routed to one partition and decided one at a time. Examples are seats in a venue partitioned by event, stock levels partitioned by SKU, and a wallet balance partitioned by account.</p>
 <h3>When one request touches several partitions</h3>
-<p>A transfer of $50 from account A to account B is harder. A and B live on different partitions, both must change, and no single partition's processor can decide for both. The book's recipe avoids atomic commit by making exactly one step durable and deriving everything else from it.</p>`,
+<p>A transfer of $50 from account A to account B is harder. A and B live on different partitions, both must change, and no single partition's processor can decide for both. The book's recipe avoids atomic commit. It makes exactly one step durable and derives everything else from it.</p>`,
         },
         {
           type: "steps",
           title: "A transfer across partitions, with no atomic commit",
           items: [
             "<strong>Record the request once.</strong> The client gives the transfer a unique request ID, say <code>r-91</code>, and the request is appended to a request log partitioned by request ID. This single append is the commit point: once it is durable, the transfer will happen.",
-            "<strong>Split it deterministically.</strong> A stream processor reads the request log and, for each request, emits two instructions: <em>debit A $50</em> to A's partition and <em>credit B $50</em> to B's partition, both tagged <code>r-91</code>. Its output depends only on its input, so processing the same request again produces identical instructions.",
-            "<strong>Apply idempotently.</strong> Processors for the account partitions consume their instructions, skip any request ID they have already applied, and update the balance. Each stores its set of applied IDs atomically with the balance it protects.",
-            "<strong>Recover by replaying.</strong> If the splitter crashes, it restarts from its last checkpoint and re-emits the same instructions; the account processors drop the ones they've seen. No partition ever waits for another.",
-            "<strong>Optional guard against overdrafts.</strong> In front of step 1, add a processor partitioned by the payer's account that keeps balances and validates each transfer. Only valid transfers are appended to the request log.",
+            "<strong>Split it deterministically.</strong> A stream processor reads the request log. For each request, it emits two instructions, both tagged <code>r-91</code>: <em>debit A $50</em> to A's partition and <em>credit B $50</em> to B's partition. Its output depends only on its input, so processing the same request again produces identical instructions.",
+            "<strong>Apply idempotently.</strong> Processors for the account partitions consume their instructions and skip any request ID they have already applied. Otherwise they update the balance. Each one stores its set of applied IDs atomically with the balance it protects.",
+            "<strong>Recover by replaying.</strong> If the splitter crashes, it restarts from its last checkpoint and re-emits the same instructions. The account processors drop the ones they've seen. No partition ever waits for another.",
+            "<strong>Optional guard against overdrafts.</strong> In front of step 1, add a processor partitioned by the payer's account. It keeps balances and validates each transfer. Only valid transfers are appended to the request log.",
           ],
         },
         {
           type: "text",
-          html: `<p>Why does this work without atomic commit? The request is recorded durably <strong>once, in a single message</strong>. Everything after that is a deterministic derivation of that message, and duplicates created by crashes and retries are suppressed by the request ID, end to end. This is the operation-ID idea from <a href="#/ch12/learn/end-to-end-argument">exactly once, end to end</a>, applied inside the pipeline rather than between a user and a server.</p>
-<p>The visualization below runs the recipe for <code>r-91</code>: $50 from A (partition P1) to B (partition P2), both starting at $500, with the invariant A + B = $1,000. The meter at the bottom separates money that is <em>in flight</em> (debited, not yet credited) from money that is genuinely <em>missing</em> or that was <em>created</em>. Pick a fault and step through.</p>`,
+          html: `<p>Why does this work without atomic commit? The request is recorded durably <strong>once, in a single message</strong>. Everything after that is a deterministic derivation of that message. Crashes and retries create duplicates, and the request ID suppresses them, end to end. This is the operation-ID idea from <a href="#/ch12/learn/end-to-end-argument">exactly once, end to end</a>, applied inside the pipeline rather than between a user and a server.</p>
+<p>The visualization below runs the recipe for <code>r-91</code>, which moves $50 from A on partition P1 to B on partition P2. Both accounts start at $500, and the total A + B must stay $1,000. The meter at the bottom separates money that is <em>in flight</em> from money that is genuinely <em>missing</em> or was <em>created</em>. In flight means debited but not yet credited. Pick a fault and step through.</p>`,
         },
         {
           type: "viz",
           id: "ch12/stream-transfer",
           title: "A transfer without 2PC",
-          caption: "Try the default 'Splitter crash' with deduplication on, then the same crash with it off, then 'Redelivery to P2' both ways. Notice that with deduplication every run returns to $1,000 and the $50 'in flight' only delays the credit, while without it the books end at $950 or $1,050 with nothing in flight: no amount of waiting fixes that. 'Cross-partition commits' stays at 0 throughout.",
+          caption: "Try the default 'Splitter crash' with deduplication on. Then run the same crash with it off, and try 'Redelivery to P2' both ways. With deduplication, every run returns to $1,000, and the $50 'in flight' only delays the credit. Without it, the books end at $950 or $1,050 with nothing in flight, and no amount of waiting fixes that. 'Cross-partition commits' stays at 0 throughout.",
         },
         {
           type: "text",
-          html: `<p>Three things stand out. First, a crash only ever <strong>delays</strong> the credit. With deduplication on, every script ends balanced, and the dip to $950 is money owed, not money lost. Second, the request ID carries the whole design. Turn deduplication off and the same crash leaves $50 missing, or a redelivered credit creates $50, permanently. Third, the cross-partition commit counter never moves: the partitions never coordinate synchronously.</p>
+          html: `<p>Three things stand out. First, a crash only ever <strong>delays</strong> the credit. With deduplication on, every script ends balanced, and the dip to $950 is money owed, not money lost. Second, the request ID carries the whole design. Turn deduplication off and the same crash leaves $50 missing, or a redelivered credit creates $50, permanently. Third, the cross-partition commit counter never moves, because the partitions never coordinate synchronously.</p>
 <p>The price is <strong>visibility</strong>. Between the debit and the credit, a reader who sums both accounts sees $50 missing. Two-phase commit would hide that moment behind locks. The log-based approach exposes it briefly but can't lose it. Whether that brief window is acceptable is the subject of the next section.</p>`,
         },
         {
@@ -147,12 +149,12 @@ DDIA.registerDeepDive("ch12", {
             {
               title: "Two-phase commit",
               tone: "warn",
-              html: `<ul><li><strong>Who coordinates:</strong> a coordinator asks both partitions to prepare, then to commit; locks on A and B are held until the decision arrives.</li><li><strong>What readers see:</strong> before or after, never in between.</li><li><strong>On a crash:</strong> if the coordinator dies after the participants prepare, they wait in doubt, holding locks, until it recovers.</li><li><strong>Coupling:</strong> every participant must speak the protocol and be available at the same moment.</li></ul>`,
+              html: `<ul><li><strong>Who coordinates:</strong> a coordinator asks both partitions to prepare, then to commit. Locks on A and B are held until the decision arrives.</li><li><strong>What readers see:</strong> before or after, never in between.</li><li><strong>On a crash:</strong> if the coordinator dies after the participants prepare, they wait in doubt, holding locks, until it recovers.</li><li><strong>Coupling:</strong> every participant must speak the protocol and be available at the same moment.</li></ul>`,
             },
             {
               title: "Log-based transfer",
               tone: "ok",
-              html: `<ul><li><strong>Who coordinates:</strong> nobody; one durable append to the request log is the commit point.</li><li><strong>What readers see:</strong> briefly, A debited and B not yet credited.</li><li><strong>On a crash:</strong> the failed processor replays from its checkpoint, and duplicates are dropped by request ID.</li><li><strong>Coupling:</strong> each partition reads only its own log; a slow partition delays its own work and nobody else's.</li></ul>`,
+              html: `<ul><li><strong>Who coordinates:</strong> nobody. One durable append to the request log is the commit point.</li><li><strong>What readers see:</strong> briefly, A debited and B not yet credited.</li><li><strong>On a crash:</strong> the failed processor replays from its checkpoint, and duplicates are dropped by request ID.</li><li><strong>Coupling:</strong> each partition reads only its own log. A slow partition delays its own work and nobody else's.</li></ul>`,
             },
           ],
         },
@@ -163,12 +165,12 @@ DDIA.registerDeepDive("ch12", {
               org: "Calvin",
               year: "2012",
               tag: "order first, then execute",
-              html: "The Calvin deterministic database (Yale, SIGMOD 2012) first agrees on a global order of transactions in a replicated log; each partition then executes them deterministically in that order, which avoids two-phase commit for distributed transactions. The commercial FaunaDB drew on its design.",
+              html: "The Calvin deterministic database (Yale, SIGMOD 2012) first agrees on a global order of transactions in a replicated log. Each partition then executes them deterministically in that order. That avoids two-phase commit for distributed transactions. The commercial FaunaDB drew on its design.",
             },
             {
               org: "TigerBeetle",
               tag: "ledger by serial execution",
-              html: "An open-source database built specifically for debits and credits. It replicates an ordered log of transfers with consensus and applies it on a single core per replica, so balance limits and unique transfer IDs (a retried transfer with the same ID is not applied twice) are enforced by sequential execution.",
+              html: "An open-source database built specifically for debits and credits. It replicates an ordered log of transfers with consensus and applies the log on a single core per replica. Balance limits and unique transfer IDs are enforced by this sequential execution. A retried transfer with the same ID is not applied twice.",
             },
           ],
         },
@@ -176,24 +178,25 @@ DDIA.registerDeepDive("ch12", {
           type: "callout",
           tone: "insight",
           title: "This is serial execution again",
-          html: `<p><a href="#/ch7/learn/serial-execution">Chapter 7</a>'s actual serial execution gets serializability by running one transaction at a time on one thread, and scales out by partitioning so that each thread owns its slice of the data. A log partition with a single consumer is the same idea. What changes is where the work comes from: a durable, replayable log instead of calls to stored procedures. A crashed processor is rebuilt by replaying its input, and every decision is published as an event that other parts of the system can consume. LMAX's single-threaded, event-sourced exchange (<a href="#/ch11/learn/event-sourcing">Chapter 11</a>) keeps its invariants the same way, by applying events in one order.</p>`,
+          html: `<p><a href="#/ch7/learn/serial-execution">Chapter 7</a>'s actual serial execution gets serializability by running one transaction at a time on one thread. It scales out by partitioning, so each thread owns its slice of the data. A log partition with a single consumer is the same idea. What changes is where the work comes from: a durable, replayable log instead of calls to stored procedures. A crashed processor is rebuilt by replaying its input. Every decision is published as an event that other parts of the system can consume. LMAX's single-threaded, event-sourced exchange (<a href="#/ch11/learn/event-sourcing">Chapter 11</a>) keeps its invariants the same way, by applying events in one order.</p>`,
         },
         {
           type: "callout",
           tone: "mistake",
           title: "\"Kafka partitions give us transactions\"",
-          html: `<p>A partition gives you a <strong>total order</strong> of messages, and only within that partition. It checks nothing. The constraint holds only because a single consumer applies a deterministic check in that order, and because the client waits for that consumer's decision before telling anyone the request succeeded. Two consumers racing on one partition, a check made against a lagging read model, or a client that acknowledges before the outcome event arrives will all break the guarantee while the log itself works perfectly.</p>`,
+          html: `<p>A partition gives you a <strong>total order</strong> of messages, and only within that partition. It checks nothing. The constraint holds only because of two things. First, a single consumer applies a deterministic check in that order. Second, the client waits for that consumer's decision before telling anyone the request succeeded. Break either one and the guarantee is gone, while the log itself works perfectly. That happens with two consumers racing on one partition, a check made against a lagging read model, or a client that acknowledges before the outcome event arrives.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
           title: "Interview angle: transfer money between shards without 2PC",
-          html: `<p>A strong answer walks through the recipe and names what each part buys. The client mints a transfer ID once per user intent and reuses it on every retry. The request is appended to a log, and that append is the commit point. A deterministic processor emits a debit and a credit, both carrying the ID, to the two account partitions, and each account processor stores applied IDs atomically with the balance, so replays are harmless. Overdrafts are prevented by validating in a processor partitioned by the payer <em>before</em> the request enters the log, so a credit is never issued for a debit that will later be refused.</p>
-<p>Then cover the cost: for a short time, the money is visible in neither account. Show the transfer as "pending" in the UI, and run a reconciliation job that checks that balances plus in-flight transfers sum to a constant. Interviewers like to hear when you <em>would</em> still use a transaction: inside a single partition or a single database, where it is cheap.</p>`,
+          html: `<p>Interviewers want to hear you walk through the recipe and say what each part buys. A good answer goes like this.</p>
+<p>The client creates a transfer ID once per user intent and reuses it on every retry. The request is appended to a log, and that append is the commit point. A deterministic processor emits a debit and a credit, both carrying the ID, to the two account partitions. Each account processor stores applied IDs atomically with the balance, so replays are harmless. To prevent overdrafts, validate in a processor partitioned by the payer <em>before</em> the request enters the log. That way a credit is never issued for a debit that will later be refused.</p>
+<p>Then cover the cost. For a short time, the money is visible in neither account. Show the transfer as "pending" in the UI. Run a reconciliation job that checks that balances plus in-flight transfers add up to a constant. Interviewers also like to hear when you <em>would</em> still use a transaction: inside a single partition or a single database, where it is cheap.</p>`,
         },
         {
           type: "quiz",
-          q: "In the log-based transfer recipe, the splitter crashes after emitting the debit for request <code>r-91</code> but before checkpointing its input offset. What guarantees that account A isn't debited twice after it restarts?",
+          q: "In the log-based transfer recipe, the splitter crashes after emitting the debit for request <code>r-91</code> but before it checkpoints its input offset. After the restart, what guarantees that account A isn't debited twice?",
           options: [
             "The log deletes the first debit message when the splitter crashes",
             "The splitter re-emits identical instructions tagged <code>r-91</code>, and A's partition processor skips IDs it has already applied, which it stores atomically with the balance",
@@ -201,7 +204,7 @@ DDIA.registerDeepDive("ch12", {
             "The splitter remembers that it already sent the debit and doesn't send it again",
           ],
           answer: 1,
-          explain: "Recovery is replay: the splitter deterministically re-emits the same tagged instructions, and idempotent consumers drop duplicates by request ID. Option D is the tempting one, but the splitter's memory of what it sent is exactly what the crash wiped out; it restarts from its last checkpoint, which predates the debit, so it <em>will</em> send it again. Logs don't delete messages because a producer crashed (A), and the whole point of the design is that there is no 2PC (C).",
+          explain: "Recovery is replay. The splitter deterministically re-emits the same tagged instructions, and idempotent consumers drop duplicates by request ID. Option D is the tempting one, but the splitter's memory of what it sent is exactly what the crash wiped out. It restarts from its last checkpoint, which predates the debit, so it <em>will</em> send it again. A is wrong because logs don't delete messages when a producer crashes. C is wrong because the whole point of the design is that there is no 2PC.",
         },
       ],
     },
@@ -213,21 +216,22 @@ DDIA.registerDeepDive("ch12", {
       kicker: "Correctness",
       concepts: ["timeliness-vs-integrity", "loosely-interpreted-constraints", "coordination-avoidance"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Data can be stale, which fixes itself if you wait, or wrong, like a total that counts orders twice, which never fixes itself. Make sure data is never wrong, and pay for being instantly up to date only where it truly matters.</p>` },
         {
           type: "problem",
-          html: `<p>Imagine an alert at 10:00:00.2: the sum of all account balances is $50 short. It turns out to be a transfer whose debit has landed and whose credit is 300 ms behind. By the time three engineers are awake, the books balance again. The same week, a consumer restart double-counts 2,000 orders in the revenue table. Nobody is paged, because "the pipeline is eventually consistent", and that number will stay wrong forever.</p>
-<p>Teams that file both incidents under "inconsistency" make one of two mistakes. They over-react and buy synchronous coordination (distributed transactions, linearizable reads) everywhere, paying for it in latency and availability. Or they under-react and wave real corruption away as lag. The two incidents involve different properties: whether readers see the latest state <em>yet</em>, and whether the state is correct <em>at all</em>.</p>`,
+          html: `<p>Imagine an alert at 10:00:00.2: the sum of all account balances is $50 short. It turns out to be a transfer whose debit has landed and whose credit is 300 ms behind. By the time three engineers are awake, the books balance again. The same week, a consumer restart double-counts 2,000 orders in the revenue table. Nobody is paged, because "the pipeline is eventually consistent". That number will stay wrong forever.</p>
+<p>Teams that file both incidents under "inconsistency" make one of two mistakes. They over-react and buy synchronous coordination (distributed transactions, linearizable reads) everywhere, and pay for it in latency and availability. Or they under-react and wave real corruption away as lag. The two incidents involve different properties. One is whether readers see the latest state <em>yet</em>. The other is whether the state is correct <em>at all</em>.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Split "consistency" in two. <strong>Timeliness</strong> means readers see up-to-date state; violations are temporary and heal if you wait. <strong>Integrity</strong> means nothing is corrupted, lost or invented; violations are permanent until someone repairs them. Protect integrity everywhere, and pay for coordination, which is what buys timeliness, only where an immediate answer is truly required.</p>`,
+          html: `<p>Split "consistency" in two. <strong>Timeliness</strong> means readers see up-to-date state, and violations are temporary: they heal if you wait. <strong>Integrity</strong> means nothing is corrupted, lost or invented, and violations are permanent until someone repairs them. Protect integrity everywhere. Pay for coordination, which is what buys timeliness, only where an immediate answer is truly required.</p>`,
         },
         {
           type: "text",
           html: `<h3>Two properties hiding in one word</h3>
-<p><strong>Timeliness</strong> is about freshness: users observe the system in an up-to-date state. A read from a lagging replica, a search index a few seconds behind, a cache entry that hasn't expired yet: all of these are timeliness problems, and all of them resolve themselves if you wait and read again.</p>
-<p><strong>Integrity</strong> is about correctness: no lost data, no contradictory or false records. For derived data in particular, integrity means the derived dataset is an accurate derivation of its source. The search index contains exactly the documents in the database; the revenue table sums exactly the orders in the log. When integrity breaks, waiting doesn't help. The wrong value stays wrong until something detects it and repairs it.</p>
-<p>Put bluntly, a timeliness violation is what people mean by <em>eventual consistency</em>, while an integrity violation is <em>perpetual</em> inconsistency. In most applications integrity matters far more: a stale read is annoying, a corrupted balance can be catastrophic.</p>`,
+<p><strong>Timeliness</strong> is about freshness: users observe the system in an up-to-date state. Think of a read from a lagging replica, a search index a few seconds behind, or a cache entry that hasn't expired yet. These are all timeliness problems, and they all resolve themselves if you wait and read again.</p>
+<p><strong>Integrity</strong> is about correctness: no lost data, no contradictory or false records. For derived data in particular, integrity means the derived dataset is an accurate derivation of its source. The search index contains exactly the documents in the database. The revenue table sums exactly the orders in the log. When integrity breaks, waiting doesn't help. The wrong value stays wrong until something detects it and repairs it.</p>
+<p>Put bluntly, a timeliness violation is what people mean by <em>eventual consistency</em>, while an integrity violation is <em>perpetual</em> inconsistency. In most applications integrity matters far more. A stale read is annoying. A corrupted balance can be catastrophic.</p>`,
         },
         {
           type: "diagram",
@@ -288,11 +292,11 @@ DDIA.registerDeepDive("ch12", {
         },
         {
           type: "text",
-          html: `<p>Your credit card statement makes the difference tangible. A purchase you made this morning not appearing until tomorrow is normal; nobody calls the bank about it. That is timeliness. A statement whose balance doesn't equal the sum of the transactions listed on it, or a charge that was made and then silently vanished, is a different matter. That is integrity, and it is what would make you change banks.</p>
+          html: `<p>Your credit card statement makes the difference tangible. A purchase you made this morning not appearing until tomorrow is normal. Nobody calls the bank about it. That is timeliness. A statement whose balance doesn't equal the sum of the transactions listed on it is a different matter. So is a charge that was made and then silently vanished. That is integrity, and it is what would make you change banks.</p>
 <h3>Why the distinction suddenly matters</h3>
-<p>Inside a single ACID database you rarely need to tell the two apart, because a transaction delivers both at once. Linearizable or serializable reads give you timeliness; atomic commit gives you integrity. The question "which one do I actually need?" never comes up.</p>
-<p>Event-based dataflow pulls them apart. Consumers of a log are asynchronous by design, so there is <strong>no timeliness guarantee</strong> unless you build one explicitly, for example by having the client wait until a particular consumer has acknowledged its message. Integrity, on the other hand, is the central concern, and protecting it is the job of the mechanisms in the previous sections. Exactly-once (more precisely, effectively-once) processing is a tool for preserving integrity, not freshness.</p>
-<p>That might sound like a step backwards, until you notice that integrity can be maintained with no distributed transactions at all. The transfer recipe in the previous section used four ingredients:</p>`,
+<p>Inside a single ACID database you rarely need to tell the two apart, because a transaction delivers both at once. Linearizable or serializable reads give you timeliness. Atomic commit gives you integrity. So the question "which one do I actually need?" never comes up.</p>
+<p>Event-based dataflow pulls them apart. Consumers of a log are asynchronous by design. So there is <strong>no timeliness guarantee</strong> unless you build one explicitly, for example by having the client wait until a particular consumer has acknowledged its message. Integrity, on the other hand, is the central concern, and protecting it is the job of the mechanisms in the previous sections. Exactly-once processing (more precisely, effectively-once) is a tool for preserving integrity, not freshness.</p>
+<p>That might sound like a step backwards. But integrity can be maintained with no distributed transactions at all. The transfer recipe in the previous section used four ingredients:</p>`,
         },
         {
           type: "keypoints",
@@ -308,8 +312,8 @@ DDIA.registerDeepDive("ch12", {
           type: "text",
           html: `<h3>Constraints you can check afterwards</h3>
 <p>The uniqueness processor in the previous section rejects the second <code>alice</code> before anyone is welcomed. That costs coordination: the client has to wait for the partition's decision. It's worth asking how many businesses actually need that.</p>
-<p>Fewer than you'd think. If two people grab the same username, you can apologize to one and ask them to choose another: a <strong>compensating transaction</strong>. If customers order more units than the warehouse holds, you back-order and apologize. The business has to handle that anyway, because forklifts run over boxes and stock counts drift from reality. Airlines overbook on purpose and compensate bumped passengers. Banks let accounts go overdrawn and charge a fee.</p>
-<p>In all of these, it is acceptable to write optimistically and <strong>check the constraint after the fact</strong>, as long as an apology is cheap enough. These are <strong>loosely interpreted constraints</strong>. Pat Helland describes real business logic as working with memories, guesses and apologies: decisions made on partial knowledge and corrected later when the guess turns out wrong.</p>`,
+<p>Fewer than you'd think. If two people grab the same username, you can apologize to one and ask them to choose another. That is a <strong>compensating transaction</strong>. If customers order more units than the warehouse holds, you back-order and apologize. The business has to handle that anyway, because forklifts run over boxes and stock counts drift from reality. Airlines overbook on purpose and compensate bumped passengers. Banks let accounts go overdrawn and charge a fee.</p>
+<p>In all of these, it is acceptable to write optimistically and <strong>check the constraint after the fact</strong>, as long as an apology is cheap enough. These are <strong>loosely interpreted constraints</strong>. Pat Helland describes real business logic as working with memories, guesses and apologies. Decisions are made on partial knowledge and corrected later when the guess turns out wrong.</p>`,
         },
         {
           type: "table",
@@ -321,7 +325,7 @@ DDIA.registerDeepDive("ch12", {
             ["A specific concert seat", "Two ticket holders meet at seat 14C", "Yes: decide at the seat's partition"],
             ["Warehouse stock", "Back-order and apologize, as for damaged stock", "No"],
             ["Bank balance stays positive", "Allow the overdraft and charge a fee", "Often not, within an overdraft limit"],
-            ["Maximum medication dose", "A patient is harmed; no apology undoes it", "Yes: check before acting"],
+            ["Maximum medication dose", "A patient is harmed, and no apology undoes it", "Yes: check before acting"],
             ["Money paid out to another bank", "The money is gone and may not come back", "Yes: validate before the request is recorded"],
           ],
           note: "The deciding questions: what happens if someone briefly sees the constraint violated, and what does the apology cost?",
@@ -329,9 +333,10 @@ DDIA.registerDeepDive("ch12", {
         {
           type: "text",
           html: `<h3>Coordination-avoiding data systems</h3>
-<p>Put these observations together. Dataflow systems can maintain integrity on derived data <strong>without atomic commit, linearizability or synchronous cross-partition coordination</strong>. And although strict constraints such as uniqueness do need timeliness and coordination, many applications are fine with loose constraints that may be violated briefly and fixed up later, as long as integrity holds throughout. A system built this way can even run across several datacenters in a multi-leader configuration, replicating asynchronously between regions, and keep good performance and availability, because no region waits for another.</p>
-<p>Coordination then becomes a setting you choose per operation, not a property of the whole system. More synchronous coordination means fewer apologies but lower throughput and availability; less coordination means more apologies. The goal is the sweet spot, not zero apologies at any price. Integrity is not part of that trade: it is protected everywhere, by the four ingredients above. Serializable transactions still have a place, maintaining derived state within one partition or one service, where they are cheap. Heterogeneous distributed transactions across systems (XA) are not needed.</p>
-<p>The <strong>saga</strong>, compared with 2PC in <a href="#/ch9/interview/q-2pc-vs-saga">Chapter 9</a>, is a loosely interpreted constraint in practice: a sequence of local transactions, each with a compensating action to run if a later step fails. It gives up isolation, since others can see the half-finished state, and that is acceptable exactly when the apology is cheap.</p>`,
+<p>Put these observations together. Dataflow systems can maintain integrity on derived data <strong>without atomic commit, linearizability or synchronous cross-partition coordination</strong>. Strict constraints such as uniqueness do need timeliness and coordination. But many applications are fine with loose constraints that may be violated briefly and fixed up later, as long as integrity holds throughout.</p>
+<p>A system built this way can even run across several datacenters in a multi-leader configuration. It replicates asynchronously between regions and keeps good performance and availability, because no region waits for another.</p>
+<p>Coordination then becomes a setting you choose per operation, not a property of the whole system. More synchronous coordination means fewer apologies but lower throughput and availability. Less coordination means more apologies. The goal is the sweet spot, not zero apologies at any price. Integrity is not part of that trade. It is protected everywhere, by the four ingredients above. Serializable transactions still have a place, maintaining derived state within one partition or one service, where they are cheap. Heterogeneous distributed transactions across systems (XA) are not needed.</p>
+<p>The <strong>saga</strong>, compared with 2PC in <a href="#/ch9/interview/q-2pc-vs-saga">Chapter 9</a>, is a loosely interpreted constraint in practice. It is a sequence of local transactions, each with a compensating action to run if a later step fails. It gives up isolation, since others can see the half-finished state. That is acceptable exactly when the apology is cheap.</p>`,
         },
         {
           type: "realworld",
@@ -339,25 +344,25 @@ DDIA.registerDeepDive("ch12", {
             {
               org: "Airline overbooking",
               tag: "apology as a process",
-              html: "Airlines routinely sell more tickets than there are seats and compensate passengers who are denied boarding. In the US, Department of Transportation rules set minimum denied-boarding compensation: a whole business process built around apologizing for a loosely enforced constraint.",
+              html: "Airlines routinely sell more tickets than there are seats and compensate passengers who are denied boarding. In the US, Department of Transportation rules set minimum denied-boarding compensation. It is a whole business process built around apologizing for a loosely enforced constraint.",
             },
             {
               org: "Amazon Dynamo",
               year: "2007",
               tag: "never reject a write",
-              html: "The Dynamo paper describes a shopping cart that always accepts \"add to cart\" writes and merges divergent versions on read. The merge can make a deleted item reappear, a consequence Amazon accepted in exchange for never refusing a customer's write.",
+              html: "The Dynamo paper describes a shopping cart that always accepts \"add to cart\" writes and merges divergent versions on read. The merge can make a deleted item reappear. Amazon accepted that in exchange for never refusing a customer's write.",
             },
             {
               org: "Pat Helland",
               year: "2007, 2009",
               tag: "memories, guesses, apologies",
-              html: "<em>Memories, Guesses, and Apologies</em> (2007) and <em>Building on Quicksand</em> (with Dave Campbell, CIDR 2009) argue that real businesses act on partial knowledge and use compensation rather than global coordination: the intellectual root of this section.",
+              html: "<em>Memories, Guesses, and Apologies</em> (2007) and <em>Building on Quicksand</em> (with Dave Campbell, CIDR 2009) argue that real businesses act on partial knowledge and use compensation rather than global coordination. They are the intellectual root of this section.",
             },
             {
               org: "Bailis et al.",
               year: "VLDB 2015",
               tag: "invariant confluence",
-              html: "<em>Coordination Avoidance in Database Systems</em> introduced invariant confluence, a formal test of which application invariants can be preserved without coordination (foreign keys under inserts, a lower bound on a counter that is only incremented) and which can't (gap-free sequential IDs, a balance that must stay non-negative under concurrent withdrawals).",
+              html: "<em>Coordination Avoidance in Database Systems</em> introduced invariant confluence, a formal test of which application invariants can be preserved without coordination. Examples that can: foreign keys under inserts, and a lower bound on a counter that is only incremented. Examples that can't: gap-free sequential IDs, and a balance that must stay non-negative under concurrent withdrawals.",
             },
           ],
         },
@@ -365,14 +370,15 @@ DDIA.registerDeepDive("ch12", {
           type: "callout",
           tone: "insight",
           title: "Most complaints are timeliness; most damage is integrity",
-          html: `<p>When a user says "I don't see my change", that's timeliness, and it's fixed by waiting, by the <a href="#/ch5/learn/replication-lag">read-your-writes techniques</a> of Chapter 5, or by having the client wait for the consumer. When finance says "the totals don't match", that's integrity, and it won't fix itself. Monitor them differently: alert on <strong>lag</strong> against a threshold users can tolerate, and alert on <strong>invariant violations that persist after the lag has drained</strong>. The $50 alert at the top of this section should never have paged anyone; the double-counted revenue should have.</p>`,
+          html: `<p>When a user says "I don't see my change", that's timeliness. It is fixed by waiting, by the <a href="#/ch5/learn/replication-lag">read-your-writes techniques</a> of Chapter 5, or by having the client wait for the consumer. When finance says "the totals don't match", that's integrity, and it won't fix itself. Monitor them differently. Alert on <strong>lag</strong> against a threshold users can tolerate. Alert on <strong>invariant violations that persist after the lag has drained</strong>. The $50 alert at the top of this section should never have paged anyone. The double-counted revenue should have.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
           title: "Interview angle: do we need a distributed transaction here?",
-          html: `<p>For each invariant, ask two questions out loud. What happens if a reader briefly sees it violated? And what does an apology cost? If both answers are acceptable, avoid coordination: write optimistically, check the constraint asynchronously, and compensate when it fails, as with overbooked flights and back-orders. If they aren't (no concert seat may be confirmed to two buyers, no payment may leave the bank twice), put a consensus-backed decision point at the partition that owns the value and make the client wait for its answer.</p>
-<p>Either way, say explicitly that integrity mechanisms stay in place: request IDs, deterministic derivation, an immutable log you can reprocess. Strong candidates also put a price on coordination (cross-region latency, unavailability during partitions) and name the apology, instead of reaching for "strong consistency" by reflex.</p>`,
+          html: `<p>Interviewers want a decision per invariant, not one answer for the whole system. A good answer goes like this.</p>
+<p>For each invariant, ask two questions out loud. What happens if a reader briefly sees it violated? And what does an apology cost? If both answers are acceptable, avoid coordination. Write optimistically, check the constraint asynchronously, and compensate when it fails, as with overbooked flights and back-orders. If they aren't acceptable, put a consensus-backed decision point at the partition that owns the value, and make the client wait for its answer. Examples are a concert seat that may not be confirmed to two buyers, or a payment that may not leave the bank twice.</p>
+<p>Either way, say that the integrity mechanisms stay in place. These are request IDs, deterministic derivation, and an immutable log you can reprocess. Strong candidates also put a price on coordination: cross-region latency, and unavailability during partitions. And they name the apology, instead of reaching for "strong consistency" by reflex.</p>`,
         },
         {
           type: "quiz",
@@ -384,7 +390,7 @@ DDIA.registerDeepDive("ch12", {
             "A user on another continent sees each update 2 seconds later than a local user",
           ],
           answer: 2,
-          explain: "Double-counting after a restart produces a wrong value that no amount of waiting fixes; it needs deduplication (idempotent processing) or reprocessing from the log. The 3-minute freeze (B) is the tempting choice because it looks like an outage, but the dashboard catches up afterwards with correct numbers: it's a severe timeliness problem, not an integrity one. A and D also heal by waiting.",
+          explain: "Double-counting after a restart produces a wrong value that no amount of waiting fixes. It needs deduplication (idempotent processing) or reprocessing from the log. The 3-minute freeze (B) is the tempting choice because it looks like an outage. But the dashboard catches up afterwards with correct numbers, so it's a severe timeliness problem, not an integrity one. A and D also heal by waiting.",
         },
       ],
     },
@@ -396,25 +402,28 @@ DDIA.registerDeepDive("ch12", {
       kicker: "Auditability",
       concepts: ["trust-but-verify", "designing-for-auditability", "cryptographic-auditing"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Everything we build assumes disks, memory, CPUs, databases and our own code behave correctly, and sometimes they don't. So check continuously: read data back, compare derived data to its source, and actually restore your backups.</p>` },
         {
           type: "problem",
-          html: `<p>Every guarantee in this book rests on a <strong>system model</strong>, a list of assumptions: data that was fsynced survives a crash, memory holds what was written to it, the CPU multiplies correctly, the database enforces the constraints it promises, and our own code does what we think it does. These assumptions are almost always true, which makes it tempting to treat them as always true.</p>
-<p>They aren't. Bits flip in RAM and on disks, CPUs occasionally compute wrong answers, mature databases ship isolation bugs, and application code is buggier still. Without verification, corruption is silent: it flows into replicas, backups and derived views, and surfaces months later, if ever. In January 2017, in the middle of an outage, GitLab discovered that none of the five backup and replication mechanisms it relied on was working as assumed.</p>`,
+          html: `<p>Every guarantee in this book rests on a <strong>system model</strong>, which is a list of assumptions. Data that was fsynced survives a crash, and memory holds what was written to it. The CPU multiplies correctly. The database enforces the constraints it promises. Our own code does what we think it does. These assumptions are almost always true, which makes it tempting to treat them as always true.</p>
+<p>They aren't. Bits flip in RAM and on disks. CPUs occasionally compute wrong answers. Mature databases ship isolation bugs, and application code is buggier still. Without verification, corruption is silent. It flows into replicas, backups and derived views, and surfaces months later, if ever. In January 2017, in the middle of an outage, GitLab discovered that none of the five backup and replication mechanisms it relied on was working as assumed.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat the system model as a <strong>probability, not a fact</strong>. Check continuously, end to end, that data is what it should be: read it back, reconcile derived data against its source, restore the backups. And prefer designs, such as immutable event logs and deterministic derivations, that make those checks possible.</p>`,
+          html: `<p>Treat the system model as a <strong>probability, not a fact</strong>. Check continuously, end to end, that data is what it should be. Read it back, reconcile derived data against its source, and restore the backups. And prefer designs that make those checks possible, such as immutable event logs and deterministic derivations.</p>`,
         },
         {
           type: "text",
           html: `<h3>When the hardware breaks its promises</h3>
 <p>Chapter 8's system models, such as crash-recovery, assume that nodes may crash and restart but never corrupt data or lie. That is a deliberate simplification. Violations are rare, but across thousands of machines, rare events happen every day.</p>
-<p>Memory cells can flip on their own, and <strong>rowhammer</strong> showed they can be flipped on purpose: Kim et al. (ISCA 2014) found that repeatedly activating one row of DRAM could flip bits in physically adjacent rows, and in 2015 Google's Project Zero turned that into working privilege-escalation exploits. Network packets occasionally get corrupted in ways that slip past TCP's 16-bit checksum, and disks sometimes return data that differs from what was written, without reporting an error. One corrupted bit in unchecksummed internal messages was enough to take Amazon S3 down for hours in 2008 (<a href="#/ch8/learn/byzantine-faults">Chapter 8</a>).</p>
+<p>Memory cells can flip on their own, and <strong>rowhammer</strong> showed they can be flipped on purpose. Kim et al. (ISCA 2014) found that repeatedly activating one row of DRAM could flip bits in physically adjacent rows. In 2015 Google's Project Zero turned that into working privilege-escalation exploits.</p>
+<p>Network packets occasionally get corrupted in ways that slip past TCP's 16-bit checksum. Disks sometimes return data that differs from what was written, without reporting an error. One corrupted bit in unchecksummed internal messages was enough to take Amazon S3 down for hours in 2008 (<a href="#/ch8/learn/byzantine-faults">Chapter 8</a>).</p>
 <h3>When the software breaks its promises</h3>
-<p>Software bugs are the more common case. Even mature, widely used databases have shipped bugs that broke their own guarantees, from uniqueness constraints that failed to hold to serializable isolation that let write skew through. Even a mature SSI implementation shipped a serializability bug that only adversarial testing found (<a href="#/ch7/learn/ssi">Jepsen on PostgreSQL 12.3, Chapter 7</a>). Application code is in a worse position: it is tested far less, and many applications use the database's integrity features (foreign keys, uniqueness constraints) incorrectly or not at all. Remember that the C in ACID is the application's job. If the code is wrong, a perfectly serializable database will faithfully store the wrong answer.</p>
+<p>Software bugs are the more common case. Even mature, widely used databases have shipped bugs that broke their own guarantees, from uniqueness constraints that failed to hold to serializable isolation that let write skew through. One mature implementation of serializable snapshot isolation (SSI) shipped a serializability bug that only adversarial testing found (<a href="#/ch7/learn/ssi">Jepsen on PostgreSQL 12.3, Chapter 7</a>).</p>
+<p>Application code is in a worse position. It is tested far less, and many applications use the database's integrity features (foreign keys, uniqueness constraints) incorrectly or not at all. Remember that the C in ACID is the application's job. If the code is wrong, a perfectly serializable database will faithfully store the wrong answer.</p>
 <h3>Don't just trust what they promise</h3>
-<p>Mature storage systems already work this way. HDFS and Amazon S3 don't fully trust their disks: background processes continually read stored data back, compare it against checksums and other replicas, and re-replicate it when a copy goes bad. The lesson generalizes. If you want to be sure your data is still there, <strong>read it</strong>. If you want to know your backups work, <strong>restore them</strong>, regularly. A backup that has never been restored is a hope, not a backup.</p>
-<p>Some systems are built to be self-validating like this, but the norm is the opposite: assume the system is correct because nothing has gone wrong yet. That habit was survivable when one trusted ACID database held everything. As systems with weaker guarantees, such as eventually consistent stores and asynchronous pipelines, spread without a matching culture of auditing, corruption is more likely to go unnoticed.</p>`,
+<p>Mature storage systems already work this way. HDFS and Amazon S3 don't fully trust their disks. Background processes continually read stored data back, compare it against checksums and other replicas, and re-replicate it when a copy goes bad. The lesson generalizes. If you want to be sure your data is still there, <strong>read it</strong>. If you want to know your backups work, <strong>restore them</strong>, regularly. A backup that has never been restored is a hope, not a backup.</p>
+<p>Some systems are built to validate themselves like this. But the norm is the opposite: assume the system is correct because nothing has gone wrong yet. That habit was survivable when one trusted ACID database held everything. Now systems with weaker guarantees, such as eventually consistent stores and asynchronous pipelines, are spreading without a matching culture of auditing. So corruption is more likely to go unnoticed.</p>`,
         },
         {
           type: "realworld",
@@ -423,39 +432,42 @@ DDIA.registerDeepDive("ch12", {
               org: "GitLab.com",
               year: "2017",
               tag: "untested backups",
-              html: `On 31 January 2017 an engineer trying to re-seed a lagging replica (<a href="#/ch5/learn/node-outages">Chapter 5</a>) ran the deletion on the primary by mistake and wiped the production database directory. GitLab's public postmortem reported that none of its five backup and replication techniques was working reliably or set up as assumed. The regular <code>pg_dump</code> backups had been failing silently, because they ran PostgreSQL 9.2 binaries against a 9.6 database, and the cron emails reporting the failures were rejected by the receiving mail server under DMARC, so nobody saw them. GitLab restored from an LVM snapshot that happened to have been taken about six hours earlier and lost roughly six hours of database data; Git repositories were not affected.`,
+              html: `<p>On 31 January 2017 an engineer was trying to re-seed a lagging replica (<a href="#/ch5/learn/node-outages">Chapter 5</a>). The engineer ran the deletion on the primary by mistake and wiped the production database directory. GitLab's public postmortem reported that none of its five backup and replication techniques was working reliably or set up as assumed.</p>
+<p>The regular <code>pg_dump</code> backups had been failing silently, because they ran PostgreSQL 9.2 binaries against a 9.6 database. The cron emails reporting the failures were rejected by the receiving mail server under DMARC, so nobody saw them.</p>
+<p>GitLab restored from an LVM snapshot that happened to have been taken about six hours earlier. It lost roughly six hours of database data. Git repositories were not affected.</p>`,
             },
             {
               org: "Dropbox Pocket Watch",
               year: "2016",
               tag: "verify stored data continuously",
-              html: "Dropbox described Pocket Watch, the set of verifiers that run all the time against Magic Pocket, its exabyte-scale block store. A disk scrubber reads every stored byte and checks it against its checksum, a metadata scanner confirms that every block the index refers to really exists on the storage nodes, and another verifier reads back a sample of newly written blocks at intervals after the write. Durability is measured, not assumed.",
+              html: "Dropbox described Pocket Watch, the set of verifiers that run all the time against Magic Pocket, its exabyte-scale block store. A disk scrubber reads every stored byte and checks it against its checksum. A metadata scanner confirms that every block the index refers to really exists on the storage nodes. Another verifier reads back a sample of newly written blocks at intervals after the write. Durability is measured, not assumed.",
             },
             {
               org: "Amazon S3 ShardStore",
               year: "2021",
               tag: "lightweight formal methods",
-              html: "When S3 rewrote the storage engine on its storage nodes in Rust, the team checked it against executable reference models: property-based tests compare the real code with a simple model of what it should do, including after injected crashes, and model checkers explore thread interleavings. The approach caught crash-consistency and concurrency bugs before they reached production (Bornholt et al., SOSP 2021).",
+              html: "When S3 rewrote the storage engine on its storage nodes in Rust, the team checked it against executable reference models. Property-based tests compare the real code with a simple model of what it should do, including after injected crashes. Model checkers explore thread interleavings. The approach caught crash-consistency and concurrency bugs before they reached production (Bornholt et al., SOSP 2021).",
             },
           ],
         },
         {
           type: "text",
           html: `<h3>Designing for auditability</h3>
-<p>Verification is much easier in some architectures than in others. When a transaction updates rows in place, the database afterwards holds only the result. Ask "why is this balance $412?" and the answer is hard to reconstruct, because the intent behind each change, and the inputs it was computed from, are gone.</p>
-<p>Event-based systems keep better <strong>provenance</strong>. The user's input is recorded as an immutable event, and every state update is derived from it deterministically. That makes three things possible. You can rerun a derivation and confirm you get the same result. You can trace any derived value back to the events that produced it, to find out why something happened. And you can run a second, independent derivation side by side and compare the two, a redundant check that catches bugs in either one. When the dataflow is explicit and every derived store names its inputs, this kind of tracing becomes routine, and debugging gets much easier too.</p>
-<p>This is the end-to-end argument once more. Each component's checks, a checksum here and a transaction there, cover only that component. Periodically checking the whole pipeline, from raw events to the value a user sees, is the data-system version of an end-to-end checksum. Like a good test suite, it also changes how a team behaves: when you'll find out quickly that a change corrupted something, you can afford to change things faster.</p>`,
+<p>Verification is much easier in some architectures than in others. When a transaction updates rows in place, the database afterwards holds only the result. Ask "why is this balance $412?" and the answer is hard to reconstruct. The intent behind each change is gone, and so are the inputs it was computed from.</p>
+<p>Event-based systems keep better <strong>provenance</strong>, meaning a record of where each value came from. The user's input is recorded as an immutable event, and every state update is derived from it deterministically. That makes three things possible.</p>
+<p>You can rerun a derivation and confirm you get the same result. You can trace any derived value back to the events that produced it, to find out why something happened. And you can run a second, independent derivation side by side and compare the two. That redundant check catches bugs in either one. When the dataflow is explicit and every derived store names its inputs, this kind of tracing becomes routine, and debugging gets much easier too.</p>
+<p>This is the end-to-end argument once more. Each component's checks, a checksum here and a transaction there, cover only that component. Periodically checking the whole pipeline, from raw events to the value a user sees, is the data-system version of an end-to-end checksum. Like a good test suite, it also changes how a team behaves. If you'll find out quickly that a change corrupted something, you can afford to change things faster.</p>`,
         },
         {
           type: "list",
           title: "A practical verification checklist",
           items: [
-            "<strong>Reconcile on a schedule:</strong> compare counts and sums between the source and each derived store (orders in the log vs rows in the warehouse, documents in the database vs the search index).",
+            "<strong>Reconcile on a schedule:</strong> compare counts and sums between the source and each derived store. For example, compare orders in the log with rows in the warehouse, or documents in the database with the search index.",
             "<strong>Recompute a sample:</strong> rebuild a random sample of derived records from raw events with independent code, and diff.",
             "<strong>Scrub storage:</strong> verify checksums and compare replicas in the background, not only when data happens to be read.",
             "<strong>Restore backups:</strong> regularly, into a test environment, and time how long it takes.",
             "<strong>Keep the raw events:</strong> long enough to recompute any derived view after a bug is found.",
-            "<strong>Alert on invariants:</strong> ledger debits equal credits, balances are never negative, every order has exactly one payment, checked after lag has drained.",
+            "<strong>Alert on invariants:</strong> check rules such as ledger debits equal credits, balances are never negative, and every order has exactly one payment. Check them after lag has drained.",
           ],
         },
         {
@@ -526,13 +538,14 @@ DDIA.registerDeepDive("ch12", {
 <line x1="40" y1="250" x2="40" y2="220" style="stroke: var(--viz-bad); stroke-width: 1.5; stroke-dasharray: 5 4" marker-end="url(#c12e-au-n-bad)"/>
 <text x="48" y="240" font-size="12" style="fill: var(--viz-bad)">repair</text>
 </svg>`,
-          caption: "Two independent paths from the same immutable events. The production job builds what users read; a separate, simpler recomputation checks a sample of it. A mismatch is caught by the comparison, not by a user, and repaired by replaying the log.",
+          caption: "Two independent paths start from the same immutable events. The production job builds what users read. A separate, simpler recomputation checks a sample of it. A mismatch is caught by the comparison, not by a user, and the view is repaired by replaying the log.",
         },
         {
           type: "text",
           html: `<h3>Tools for auditable systems</h3>
 <p>Checks run by an operator assume the operator is honest. For data where that isn't enough, such as financial ledgers, certificate issuance or software releases, cryptography can make tampering <strong>detectable by anyone</strong>.</p>
-<p>The workhorse is the <strong>Merkle tree</strong>, or hash tree: hash each record, then hash pairs of hashes, and so on up to a single root. The root is a short fingerprint of the entire dataset. Change one record and the root changes, so anyone holding an earlier root can detect that history was rewritten. Proving that one record is included takes only the sibling hashes along its path to the root, a number that grows logarithmically with the size of the dataset. Git's object store uses the same idea: commits, trees and file contents are addressed by their hashes, forming a Merkle DAG, so a single commit hash vouches for the entire history behind it.</p>`,
+<p>The workhorse is the <strong>Merkle tree</strong>, or hash tree. Hash each record, then hash pairs of hashes, and so on up to a single root. The root is a short fingerprint of the entire dataset. Change one record and the root changes, so anyone holding an earlier root can detect that history was rewritten.</p>
+<p>Proving that one record is included takes only the sibling hashes along its path to the root. That number grows logarithmically with the size of the dataset. Git's object store uses the same idea. Commits, trees and file contents are addressed by their hashes, forming a Merkle DAG. So a single commit hash vouches for the entire history behind it.</p>`,
         },
         {
           type: "diagram",
@@ -617,22 +630,25 @@ DDIA.registerDeepDive("ch12", {
         },
         {
           type: "text",
-          html: `<p><strong>Certificate Transparency</strong> (RFC 6962, 2013) applies this to the web's certificate authorities. CAs submit the TLS certificates they issue to public, append-only Merkle-tree logs, because Chrome and Safari reject publicly trusted certificates without proof of logging (Chrome requires it for certificates issued after April 2018, enforced from Chrome 68 that July). Log servers publish signed tree roots, and anyone can verify both that a certificate is in a log and that the log has only grown, never been rewritten, so a certificate misissued for your domain can't be quietly hidden. The same transparency-log design now also records software signatures, for example in Sigstore's Rekor.</p>
-<p><strong>Blockchains</strong> such as Bitcoin and Ethereum go further: they are distributed databases that replicate a hash-chained log among mutually distrusting parties, using consensus that tolerates Byzantine faults (the nodes that lie, from Chapter 8). The book is cautious about them as general-purpose data systems: their throughput is low, and proof-of-work consensus wastes enormous amounts of energy. (Ethereum has since moved from proof-of-work to proof-of-stake, in September 2022.) The more durable bet is narrower: integrity-checking structures like Merkle trees and transparency logs are likely to find their way into ordinary data systems.</p>`,
+          html: `<p><strong>Certificate Transparency</strong> (RFC 6962, 2013) applies this to the web's certificate authorities (CAs). CAs submit the TLS certificates they issue to public, append-only Merkle-tree logs, because Chrome and Safari reject publicly trusted certificates without proof of logging. Chrome requires it for certificates issued after April 2018, enforced from Chrome 68 that July.</p>
+<p>Log servers publish signed tree roots. Anyone can verify both that a certificate is in a log and that the log has only grown, never been rewritten. So a certificate misissued for your domain can't be quietly hidden. The same transparency-log design now also records software signatures, for example in Sigstore's Rekor.</p>
+<p><strong>Blockchains</strong> such as Bitcoin and Ethereum go further. They are distributed databases that replicate a hash-chained log among mutually distrusting parties. Their consensus tolerates Byzantine faults, meaning nodes that lie (from Chapter 8).</p>
+<p>The book is cautious about them as general-purpose data systems. Their throughput is low, and proof-of-work consensus wastes enormous amounts of energy. Ethereum has since moved from proof-of-work to proof-of-stake, in September 2022. The more durable bet is narrower. Integrity-checking structures like Merkle trees and transparency logs are likely to find their way into ordinary data systems.</p>`,
         },
         {
           type: "callout",
           tone: "modern",
           title: "Since the book: CPUs that silently compute wrong answers",
-          html: `<p>In 2021 two hyperscalers reported a failure mode that no component-level guarantee covers. Google's <em>Cores that don't count</em> (HotOS 2021) and Meta's <em>Silent Data Corruptions at Scale</em> (2021) described CPUs, a small fraction of a large fleet, that occasionally return wrong results for particular computations without raising any machine-check error or log entry. Google called them "mercurial cores". At fleet scale, they turned up often enough that both companies built dedicated detection.</p>
+          html: `<p>In 2021 two companies running huge fleets of machines reported a failure mode that no component-level guarantee covers. Google's <em>Cores that don't count</em> (HotOS 2021) and Meta's <em>Silent Data Corruptions at Scale</em> (2021) described a small fraction of CPUs that occasionally return wrong results for particular computations. These CPUs raise no machine-check error and leave no log entry. Google called them "mercurial cores". At fleet scale, they turned up often enough that both companies built dedicated detection.</p>
 <p>No checksum on disk or network catches a multiplication that came out wrong before the data was ever written. Only application-level checks do: recomputing results, comparing redundant derivations, and checking invariants. That is the trust-but-verify argument, made by the hardware itself.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
           title: "Interview angle: how would you know a derived store has silently diverged?",
-          html: `<p>Weak answers stop at monitoring the job: no errors, low consumer lag. That proves the job is running, not that its output is right. A strong answer defines invariants that can be computed independently from the source and from the derived store (row counts and sums per day or per partition, say), and runs a reconciliation job that compares them once the lag window has passed. It adds sampled, record-level recomputation from the raw events using a separate code path, and range hashes to find <em>where</em> two copies differ cheaply, the same Merkle-tree trick Cassandra and Dynamo use for anti-entropy repair between replicas.</p>
-<p>Then close the loop. A persistent mismatch pages someone, the view is repaired by replaying the log, and the check itself is tested by deliberately injecting a corrupt record, so you know the alarm actually rings.</p>`,
+          html: `<p>Weak answers stop at monitoring the job: no errors, low consumer lag. That proves the job is running, not that its output is right. Interviewers want to see that you can check the output itself. A good answer goes like this.</p>
+<p>Define invariants that you can compute independently from the source and from the derived store, such as row counts and sums per day or per partition. Run a reconciliation job that compares them once the lag window has passed. Add sampled, record-level recomputation from the raw events, using a separate code path. Add range hashes too, to find <em>where</em> two copies differ cheaply. That is the same Merkle-tree trick Cassandra and Dynamo use for anti-entropy repair between replicas.</p>
+<p>Then close the loop. A persistent mismatch pages someone. The view is repaired by replaying the log. The check itself is tested by deliberately injecting a corrupt record, so you know the alarm actually rings.</p>`,
         },
         {
           type: "quiz",
@@ -644,7 +660,7 @@ DDIA.registerDeepDive("ch12", {
             "The stream processor is configured for exactly-once semantics",
           ],
           answer: 2,
-          explain: "Only an end-to-end check compares the output with what it should be. Exactly-once (D) is the tempting answer, but it only promises that each event affects the state once; a bug in your aggregation logic is applied exactly once too, and the setting can be misconfigured. A clean error log (A) says nothing about logic bugs or silent corruption, and serializable storage (B) faithfully stores whatever wrong numbers it is given.",
+          explain: "Only an end-to-end check compares the output with what it should be. Option D is the tempting answer. Exactly-once only promises that each event affects the state once, so a bug in your aggregation logic is applied exactly once too, and the setting can be misconfigured. A clean error log says nothing about logic bugs or silent corruption, so A is wrong. Serializable storage faithfully stores whatever wrong numbers it is given, so B is wrong.",
         },
       ],
     },
@@ -656,6 +672,7 @@ DDIA.registerDeepDive("ch12", {
       kicker: "Doing the right thing",
       concepts: ["predictive-analytics", "feedback-loops-in-data-driven-decisions", "algorithmic-accountability"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Software now decides who gets a loan, a job or parole, so a wrong call can shut someone out. Models copy the past and shape their own future data, so we must build in scrutiny and a way to appeal.</p>` },
         {
           type: "problem",
           html: `<p>The pipelines in this book increasingly do more than count page views. They decide things about people: who gets a loan, a job interview or an insurance quote, who is granted parole, whose account is frozen for suspected fraud. A wrong weather forecast costs someone an umbrella. A wrong risk prediction about a person can shut them out of credit, housing and work, often with nobody able to explain the decision or overturn it.</p>
@@ -663,18 +680,18 @@ DDIA.registerDeepDive("ch12", {
         },
         {
           type: "idea",
-          html: `<p>A predictive model <strong>extrapolates from the past</strong>, and its decisions change the future data. So it can encode bias, escape accountability and even fulfil its own predictions. The engineers who build these pipelines share responsibility for what they do, and must design for <strong>scrutiny, recourse and counterfactual evidence</strong>.</p>`,
+          html: `<p>A predictive model <strong>extrapolates from the past</strong>, and its decisions change the future data. So it can encode bias, escape accountability and even fulfil its own predictions. The engineers who build these pipelines share responsibility for what they do. They must design for <strong>scrutiny, recourse and counterfactual evidence</strong>, meaning evidence of what would have happened if the model had decided differently.</p>`,
         },
         {
           type: "text",
           html: `<h3>Doing the right thing</h3>
-<p>The book ends by stepping back from mechanism. Every system is built for a purpose, but its consequences reach beyond it, and many of the systems in this book hold data about people: their behaviour, money, health and relationships. Those people deserve to be treated with humanity and respect, not as rows. Codes such as the ACM's Software Engineering Code of Ethics and Professional Practice exist, but they are rarely discussed and even more rarely applied. "I just built the pipeline" is no defence: whoever decides what is collected, how it is joined and what it is used for shapes the outcome.</p>
+<p>The book ends by stepping back from mechanism. Every system is built for a purpose, but its consequences reach beyond it. Many of the systems in this book hold data about people: their behaviour, money, health and relationships. Those people deserve to be treated with humanity and respect, not as rows. Codes such as the ACM's Software Engineering Code of Ethics and Professional Practice exist, but they are rarely discussed and even more rarely applied. "I just built the pipeline" is no defence. Whoever decides what is collected, how it is joined and what it is used for shapes the outcome.</p>
 <h3>Predictions about individuals</h3>
-<p>Forecasting the weather is one thing. Predicting whether a <em>particular person</em> will reoffend, default on a loan, file expensive insurance claims or do well in a job is another, because the prediction becomes a decision that changes that person's life.</p>
-<p>The incentives all push one way. A wrong yes shows up as a loss on the books; a wrong no is never seen, because the rejected person simply goes away. So organizations rationally <strong>err on the side of caution</strong>, and people are wrongly excluded. When scores and datasets are shared across companies, someone flagged by one model can find doors closing everywhere at once: jobs, flights, insurance, rental housing, bank accounts. The book adopts the term "algorithmic prison" for this: a sentence without a trial, without a presumption of innocence, and with little chance of appeal.</p>
+<p>Forecasting the weather is one thing. Predicting whether a <em>particular person</em> will reoffend, default on a loan, file expensive insurance claims or do well in a job is another. The prediction becomes a decision that changes that person's life.</p>
+<p>The incentives all push one way. A wrong yes shows up as a loss on the books. A wrong no is never seen, because the rejected person simply goes away. So organizations rationally <strong>err on the side of caution</strong>, and people are wrongly excluded. When scores and datasets are shared across companies, someone flagged by one model can find doors closing everywhere at once: jobs, flights, insurance, rental housing, bank accounts. The book adopts the term "algorithmic prison" for this. It is a sentence without a trial, without a presumption of innocence, and with little chance of appeal.</p>
 <h3>Bias and discrimination</h3>
-<p>Algorithmic decisions are not automatically better or worse than human ones. People are biased, and a model trained on their past decisions learns their biases. Deleting the protected attribute doesn't fix that, because other features correlate with it: a postal code or an IP address can be an excellent predictor of race. A model with race removed from its inputs can still learn it from <strong>proxies</strong>.</p>
-<p>Predictive analytics only <strong>extrapolates the past</strong>. If the past was discriminatory, the model codifies the discrimination and applies it at scale, with an air of mathematical objectivity; Maciej Ceglowski, in his 2016 talk <em>The Moral Economy of Tech</em>, called machine learning "money laundering for bias". Making the future better than the past takes moral imagination, and that has to come from people, not from the training data.</p>`,
+<p>Algorithmic decisions are not automatically better or worse than human ones. People are biased, and a model trained on their past decisions learns their biases. Deleting the protected attribute doesn't fix that, because other features correlate with it. A postal code or an IP address can be an excellent predictor of race. A model with race removed from its inputs can still learn it from <strong>proxies</strong>, meaning other features that stand in for it.</p>
+<p>Predictive analytics only <strong>extrapolates the past</strong>. If the past was discriminatory, the model codifies the discrimination and applies it at scale, with an air of mathematical objectivity. Maciej Ceglowski, in his 2016 talk <em>The Moral Economy of Tech</em>, called machine learning "money laundering for bias". Making the future better than the past takes moral imagination. That has to come from people, not from the training data.</p>`,
         },
         {
           type: "realworld",
@@ -683,7 +700,7 @@ DDIA.registerDeepDive("ch12", {
               org: "ProPublica: COMPAS",
               year: "2016",
               tag: "risk scores in court",
-              html: "ProPublica's analysis of the COMPAS recidivism score in Broward County, Florida found that among defendants who did not reoffend, Black defendants had been labelled higher risk about 45% of the time, against about 23% for white defendants. The vendor, Northpointe, disputed the analysis, arguing that the score was equally well calibrated for both groups. Both claims can hold at once, as the callout further down explains.",
+              html: "ProPublica analyzed the COMPAS recidivism score, which predicts who will reoffend, in Broward County, Florida. Among defendants who did not reoffend, Black defendants had been labelled higher risk about 45% of the time, against about 23% for white defendants. The vendor, Northpointe, disputed the analysis. It argued that the score was equally well calibrated for both groups. Both claims can hold at once, as the callout further down explains.",
             },
             {
               org: "Amazon recruiting tool",
@@ -695,13 +712,13 @@ DDIA.registerDeepDive("ch12", {
               org: "Obermeyer et al., Science",
               year: "2019",
               tag: "proxy variable",
-              html: "A widely used US healthcare algorithm predicted future healthcare costs as a proxy for medical need. Because less money had historically been spent on Black patients with the same level of need, it substantially underestimated how sick they were, even though race was not one of its inputs.",
+              html: "A widely used US healthcare algorithm predicted future healthcare costs as a proxy for medical need. Historically, less money had been spent on Black patients with the same level of need. So the algorithm substantially underestimated how sick they were, even though race was not one of its inputs.",
             },
             {
               org: "UK A-level grades",
               year: "2020",
               tag: "a school's past, applied to a student",
-              html: "With exams cancelled, England's regulator Ofqual adjusted teacher-assessed grades using a standardization model that leaned on each school's historical results; around 39% of grades came out lower than teachers had assessed. After a public outcry, the government reverted to teacher-assessed grades within days.",
+              html: "With exams cancelled, England's regulator Ofqual adjusted teacher-assessed grades using a standardization model that leaned on each school's historical results. Around 39% of grades came out lower than teachers had assessed. After a public outcry, the government reverted to teacher-assessed grades within days.",
             },
             {
               org: "Dutch childcare benefits",
@@ -714,10 +731,11 @@ DDIA.registerDeepDive("ch12", {
         {
           type: "text",
           html: `<h3>Who answers for a wrong decision?</h3>
-<p>When a person decides wrongly about you, you can ask for their reasons, appeal, or go to court. When an algorithm does, responsibility diffuses: the credit agency, the data broker, the model vendor, the deploying company and the engineer can each point at someone else.</p>
-<p>A traditional credit score answers a narrow question, "how have you behaved in the past?", from a record that people can, in many countries, obtain and correct. A model built on hundreds of behavioural signals asks instead "who is similar to you, and how did people like you behave?" That is stereotyping with better statistics. And a model that is right on average is still often wrong about individuals, just as an average life expectancy of 80 says nothing certain about your own. If algorithms decide about people, they must be <strong>accountable and transparent</strong>: decisions explainable, errors correctable, biases measured rather than assumed absent.</p>
+<p>When a person decides wrongly about you, you can ask for their reasons, appeal, or go to court. When an algorithm does, responsibility spreads out. The credit agency, the data broker, the model vendor, the deploying company and the engineer can each point at someone else.</p>
+<p>A traditional credit score answers a narrow question about the past: how have you behaved? It draws on a record that people can, in many countries, obtain and correct. A model built on hundreds of behavioural signals asks something else: who is similar to you, and how did people like you behave? That is stereotyping with better statistics.</p>
+<p>A model that is right on average is still often wrong about individuals, just as an average life expectancy of 80 says nothing certain about your own. If algorithms decide about people, they must be <strong>accountable and transparent</strong>. Decisions must be explainable, errors correctable, and biases measured rather than assumed absent.</p>
 <h3>When the output becomes the input</h3>
-<p>The book's sharpest example is a spiral. Someone in good standing suffers a misfortune beyond their control and misses payments. Their credit score drops, employers who screen by credit score turn them down, and unemployment pushes the score lower still. Each step looks reasonable; together they let the model's verdict cause the outcome it predicted, behind a veneer of mathematical rigour.</p>`,
+<p>The book's sharpest example is a spiral. Someone in good standing suffers a misfortune beyond their control and misses payments. Their credit score drops. Employers who screen by credit score turn them down, and unemployment pushes the score lower still. Each step looks reasonable. Together they let the model's verdict cause the outcome it predicted, behind a veneer of mathematical rigour.</p>`,
         },
         {
           type: "diagram",
@@ -767,56 +785,58 @@ DDIA.registerDeepDive("ch12", {
 <text x="70" y="108" font-size="12" text-anchor="middle">the model's output</text>
 <text x="70" y="124" font-size="12" text-anchor="middle">becomes its input</text>
 </svg>`,
-          caption: "One misfortune enters the loop; the loop does the rest. No single step is unreasonable, which is why the spiral is hard to see from inside any one system.",
+          caption: "One misfortune enters the loop, and the loop does the rest. No single step is unreasonable, which is why the spiral is hard to see from inside any one system.",
         },
         {
           type: "text",
-          html: `<p>The simulation below makes the loop visible in a toy lending market. Two groups of 100 applicants have <strong>exactly the same true ability</strong> to repay; group G2 just starts with scores 12 points lower, as thin credit files tend to. Each round, the lender approves anyone whose score clears the threshold. An approved loan reveals the borrower's real ability and moves their score toward it. A denial reveals nothing; the score even slips a little each round as the file stays thin, and with "Denial harms finances" on, the person's real ability to repay erodes too.</p>`,
+          html: `<p>The simulation below makes the loop visible in a toy lending market. Two groups of 100 applicants have <strong>exactly the same true ability</strong> to repay. Group G2 just starts with scores 12 points lower, as thin credit files tend to. Each round, the lender approves anyone whose score clears the threshold. An approved loan reveals the borrower's real ability and moves their score toward it. A denial reveals nothing. The score even slips a little each round as the file stays thin. With "Denial harms finances" on, the person's real ability to repay erodes too.</p>`,
         },
         {
           type: "viz",
           id: "ch12/feedback-loop",
           title: "The self-fulfilling model",
-          caption: "Try 'Run 10 rounds' twice with the defaults, then Reset and repeat with 'Explore' on, or with the starting gap at 0. Notice that the approval gap persists although both groups start with identical ability, that G2's approved borrowers repay at least as often as G1's (so the lender's own data looks fine), and how many creditworthy G2 applicants end up pushed below the bar.",
+          caption: "Try 'Run 10 rounds' twice with the defaults. Then Reset and repeat with 'Explore' on, or with the starting gap at 0. Notice three things. First, the approval gap persists although both groups start with identical ability. Second, G2's approved borrowers repay at least as often as G1's, so the lender's own data looks fine. Third, look at how many creditworthy G2 applicants end up pushed below the bar.",
         },
         {
           type: "text",
           html: `<h3>Selective labels: the data can't prove the model wrong</h3>
-<p>What you just watched is called <strong>selective labels</strong> in machine learning. When the model says no, the outcome that would show whether it was right (would this person have repaid?) is never observed. The lender's data contains only the people it chose to trust, so it can confirm a yes but never refute a no, and the starting bias never washes out.</p>
-<p>Notice the repayment rates too. G2's approved borrowers repay at least as often as G1's, which a lender reads as "the model works". It is actually a warning sign: if approved members of one group do better, that group probably faced a stricter effective bar. This <strong>outcome test</strong> isn't proof (economists call its blind spot infra-marginality), but it is worth monitoring, and it is invisible if you only track an overall default rate.</p>
-<p>When denial also harms people, the bias becomes <strong>self-fulfilling</strong>: creditworthy people who were turned away become less creditworthy. Recommendation systems show the same dynamic across whole societies, feeding people more of what they already engage with and building echo chambers where stereotypes, misinformation and polarization reinforce themselves.</p>
-<p>The engineering responses all add evidence the model can't produce on its own: <strong>exploration</strong> (approving a small random fraction of applicants the model would reject), counterfactual evaluation of new policies against logged decisions, outcome monitoring by group, and human review with a real path to appeal. The book's broader advice is <strong>systems thinking</strong>: analyze the whole system, including the people in it, and ask whether it amplifies existing differences or works against them.</p>`,
+<p>What you just watched is called <strong>selective labels</strong> in machine learning. When the model says no, we never observe the outcome that would show whether it was right: would this person have repaid? The lender's data contains only the people it chose to trust. So it can confirm a yes but never refute a no, and the starting bias never washes out.</p>
+<p>Notice the repayment rates too. G2's approved borrowers repay at least as often as G1's, which a lender reads as "the model works". It is actually a warning sign. If approved members of one group do better, that group probably faced a stricter effective bar. This <strong>outcome test</strong> isn't proof (economists call its blind spot infra-marginality). But it is worth monitoring, and it is invisible if you only track an overall default rate.</p>
+<p>When denial also harms people, the bias becomes <strong>self-fulfilling</strong>: creditworthy people who were turned away become less creditworthy. Recommendation systems show the same dynamic across whole societies. They feed people more of what they already engage with, and that builds echo chambers where stereotypes, misinformation and polarization reinforce themselves.</p>
+<p>The engineering responses all add evidence the model can't produce on its own. One is <strong>exploration</strong>: approve a small random fraction of the applicants the model would reject. Another is counterfactual evaluation of new policies against logged decisions. A third is outcome monitoring by group. The last is human review with a real path to appeal. The book's broader advice is <strong>systems thinking</strong>. Analyze the whole system, including the people in it, and ask whether it amplifies existing differences or works against them.</p>`,
         },
         {
           type: "callout",
           tone: "insight",
           title: "Why the COMPAS debate had no technical answer",
-          html: `<p>ProPublica measured <strong>error rates</strong>: among people who did not reoffend, how often were they labelled high risk? Northpointe measured <strong>calibration</strong>: among people given the same score, did they reoffend at the same rate regardless of race? Kleinberg, Mullainathan and Raghavan (2016) and Chouldechova (2017) proved that when the base rates differ between groups, a risk score cannot satisfy both at once, unless it predicts perfectly. Choosing a fairness criterion means deciding whose mistakes count more, and that is a value judgment, not something a better algorithm can settle.</p>`,
+          html: `<p>ProPublica measured <strong>error rates</strong>. Among people who did not reoffend, how often were they labelled high risk? Northpointe measured <strong>calibration</strong>. Among people given the same score, did they reoffend at the same rate regardless of race?</p>
+<p>Kleinberg, Mullainathan and Raghavan (2016) and Chouldechova (2017) proved a limit. Say the groups have different base rates, meaning different shares who actually reoffend. Then no risk score can satisfy both measures at once, unless it predicts perfectly. Choosing a fairness criterion means deciding whose mistakes count more. That is a value judgment, not something a better algorithm can settle.</p>`,
         },
         {
           type: "callout",
           tone: "modern",
           title: "Since the book: the law starts to catch up",
-          html: `<ul><li><strong>GDPR Article 22</strong> (applicable since 25 May 2018) gives people the right not to be subject to decisions based solely on automated processing that significantly affect them, with safeguards such as the right to obtain human intervention and to contest the decision.</li><li>The <strong>EU AI Act</strong> (in force since August 2024) classifies AI systems used to assess individuals' creditworthiness or to screen job applicants as high-risk, bringing obligations for risk management, data governance, logging and human oversight that phase in over the following years.</li><li>In the US, the <strong>Equal Credit Opportunity Act</strong> and Regulation B already required lenders to give the specific reasons for turning an applicant down; in 2022 the CFPB stated that using a complex model is no excuse for failing to do so.</li></ul>`,
+          html: `<ul><li><strong>GDPR Article 22</strong> (applicable since 25 May 2018) gives people the right not to be subject to decisions based solely on automated processing that significantly affect them. Safeguards include the right to obtain human intervention and to contest the decision.</li><li>The <strong>EU AI Act</strong> (in force since August 2024) classifies AI systems used to assess individuals' creditworthiness or to screen job applicants as high-risk. That brings obligations for risk management, data governance, logging and human oversight. They phase in over the following years.</li><li>In the US, the <strong>Equal Credit Opportunity Act</strong> and Regulation B already required lenders to give the specific reasons for turning an applicant down. In 2022 the CFPB stated that using a complex model is no excuse for failing to do so.</li></ul>`,
         },
         {
           type: "callout",
           tone: "interview",
           title: "Interview angle: your fraud model blocks users. How do you know it's right?",
-          html: `<p>Start by naming the trap: you only observe outcomes for transactions you allowed, so retraining on your own outcomes can entrench whatever the model already believes. A strong answer adds counterfactual evidence. Keep a small, randomized exploration bucket, letting through a capped fraction of would-be blocks or applying the old policy to a slice of traffic, and log the probability of each decision so new models can be evaluated offline against it. Sample blocked cases for manual review and treat appeals as labelled data. Track block rates, error rates and the outcome test per segment, and look for proxy features standing in for protected attributes.</p>
-<p>Finish with accountability: log the inputs, model version, score and reason codes for every decision, so any single decision can be explained and reversed. Mention the cost honestly: exploration lets some fraud through, and that loss is the price of finding out what your "no" is costing.</p>`,
+          html: `<p>Interviewers want to see that you know the trap. You only observe outcomes for transactions you allowed, so retraining on your own outcomes can entrench whatever the model already believes. A good answer goes like this.</p>
+<p>Add counterfactual evidence. Keep a small, randomized exploration bucket. Either let through a capped fraction of would-be blocks, or apply the old policy to a slice of traffic. Log the probability of each decision, so new models can be evaluated offline against it. Sample blocked cases for manual review and treat appeals as labelled data. Track block rates, error rates and the outcome test per segment. Look for proxy features standing in for protected attributes.</p>
+<p>Finish with accountability. Log the inputs, model version, score and reason codes for every decision, so any single decision can be explained and reversed. Mention the cost honestly. Exploration lets some fraud through, and that loss is the price of finding out what your "no" is costing.</p>`,
         },
         {
           type: "quiz",
           q: "A lender's model denies most applicants from one neighborhood. Its monitoring shows that approved borrowers from that neighborhood repay as often as everyone else. Why doesn't that show the model is fair?",
           options: [
             "Because repayment rates are always too noisy to draw conclusions from",
-            "Because it only measures people the model approved; nobody observes whether the denied applicants would have repaid (selective labels), so wrongful denials are invisible in the data",
+            "Because it only measures people the model approved. Nobody observes whether the denied applicants would have repaid (selective labels), so wrongful denials are invisible in the data",
             "Because the neighborhood is a protected attribute and must be removed from the model",
             "Because the model should apply a higher threshold to that neighborhood to be safe",
           ],
           answer: 1,
-          explain: "Outcome data exists only for approved loans, so the cost of a wrongful no never appears; worse, denial can harm people and make the prediction come true, and an equal or higher repayment rate among the few who were approved can even hint at a stricter bar. Learning the truth requires exploration or other counterfactual evidence. Option C is tempting, but a neighborhood isn't itself a protected attribute; it is a possible proxy for one, and deleting it doesn't create the missing outcome data. Noise (A) isn't the issue, and a higher threshold (D) deepens the problem.",
+          explain: "Outcome data exists only for approved loans, so the cost of a wrongful no never appears. Worse, denial can harm people and make the prediction come true. And an equal or higher repayment rate among the few who were approved can even hint at a stricter bar. Learning the truth requires exploration or other counterfactual evidence. Option C is tempting, but a neighborhood isn't itself a protected attribute. It is a possible proxy for one, and deleting it doesn't create the missing outcome data. Noise (A) isn't the issue, and a higher threshold (D) deepens the problem.",
         },
       ],
     },
@@ -828,33 +848,34 @@ DDIA.registerDeepDive("ch12", {
       kicker: "Doing the right thing",
       concepts: ["surveillance-capitalism-privacy", "consent-and-choice", "data-minimization"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Collecting every click and location is cheap, but that data describes real people and can be leaked, misused or sold. So collect only what you need for a purpose users understand, and delete it when that purpose is done.</p>` },
         {
           type: "problem",
-          html: `<p>The architecture of this chapter makes it cheap to capture every event forever and derive anything from it later. That is its strength. Pointed at user behaviour, the same strength becomes tracking: every click, location ping and search turns into a permanent, replayable record that can be joined, mined and sold, by the company itself or by whoever later breaches it, buys it or subpoenas it.</p>
+          html: `<p>The architecture of this chapter makes it cheap to capture every event forever and derive anything from it later. That is its strength. Pointed at user behaviour, the same strength becomes tracking. Every click, location ping and search turns into a permanent, replayable record. That record can be joined, mined and sold, by the company itself or by whoever later breaches it, buys it or subpoenas it.</p>
 <p>The usual safeguards turn out to be weak. "Anonymized" datasets identify people. "Consent" is a click on terms nobody reads. Data collected for one purpose is quietly reused for another. The naive view that more data is always an asset ignores that data is also a liability, and a source of power over the people it describes.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat behavioural data as <strong>surveillance unless proven otherwise</strong>. Collect only what a purpose users understand requires, give them real control, purge the data when the purpose is served, and remember that every retained event is a future liability.</p>`,
+          html: `<p>Treat behavioural data as <strong>surveillance unless proven otherwise</strong>. Collect only what a purpose users understand requires. Give users real control. Purge the data when the purpose is served. And remember that every retained event is a future liability.</p>`,
         },
         {
           type: "text",
           html: `<h3>Service or surveillance?</h3>
-<p>When a system stores only what users deliberately entered, so that it can do what they asked (keep their documents, deliver their messages), it performs a service for them. Things change when it records their behaviour as a side effect: every page viewed, how long they lingered, where they were. If the business model depends on that behavioural data, typically to sell targeted advertising, the user is no longer really the customer. The advertisers are, and the user's interests come second to theirs.</p>
-<p>Shoshana Zuboff calls the economic system built on this <em>surveillance capitalism</em>, a term from her 2015 paper that her 2019 book made widely known. The book makes the same point with a simpler device of its own.</p>`,
+<p>Suppose a system stores only what users deliberately entered, so it can do what they asked: keep their documents, deliver their messages. That is a service for them. Things change when it records their behaviour as a side effect: every page viewed, how long they lingered, where they were. If the business model depends on that behavioural data, typically to sell targeted advertising, the user is no longer really the customer. The advertisers are, and the user's interests come second to theirs.</p>
+<p>Shoshana Zuboff calls the economic system built on this <em>surveillance capitalism</em>. The term comes from her 2015 paper, and her 2019 book made it widely known. Designing Data-Intensive Applications makes the same point with a simpler device of its own.</p>`,
         },
         {
           type: "callout",
           tone: "insight",
           title: "Replace \"data\" with \"surveillance\"",
-          html: `<p>Take any phrase from a data-platform pitch and swap one word. "We monetize our surveillance assets." "Surveillance-driven product decisions." "Our new chief surveillance officer." "A petabyte-scale surveillance lake." If the sentence now sounds sinister, ask what changed besides the word. The thought experiment makes the book's point: through phones, smart TVs, voice assistants and connected devices, we have built an infrastructure of surveillance more pervasive than any past regime could have imposed, and people installed it voluntarily.</p>`,
+          html: `<p>Take any phrase from a data-platform pitch and swap one word. "We monetize our surveillance assets." "Surveillance-driven product decisions." "Our new chief surveillance officer." "A petabyte-scale surveillance lake." If the sentence now sounds sinister, ask what changed besides the word. The thought experiment makes the book's point. Through phones, smart TVs, voice assistants and connected devices, we have built an infrastructure of surveillance more pervasive than any past regime could have imposed. And people installed it voluntarily.</p>`,
         },
         {
           type: "text",
           html: `<h3>Consent and freedom of choice</h3>
-<p>The standard defence is that users agreed to it. But consent means little without understanding. Most users have no idea what is collected or how it is combined, privacy policies obscure more than they reveal, and the terms are set by the service, not negotiated. Data flows one way: out of the user.</p>
-<p>Declining isn't a real option either. Once a platform is a prerequisite for social life, for finding work or for keeping in touch with family, network effects make "just don't use it" expensive, and opting out becomes a privilege of people with the time, knowledge and alternatives to do it. Consent also stops at the individual: one user's data reveals things about people who never agreed to anything, such as the contacts in an address book or the relatives who share their DNA.</p>
-<p><strong>Privacy isn't secrecy.</strong> It is the freedom to decide what to reveal, to whom and in which context: you might tell your doctor and a support group about a diagnosis, but not your employer. Surveillance moves that decision from the individual to the company holding the data. The company can infer things users never disclosed, and it mostly keeps those inferences to itself, because showing people what is known about them would feel creepy. Who sees an inference, and why, is then decided by profit rather than by the person it describes.</p>`,
+<p>The standard defence is that users agreed to it. But consent means little without understanding. Most users have no idea what is collected or how it is combined. Privacy policies obscure more than they reveal. The terms are set by the service, not negotiated. Data flows one way: out of the user.</p>
+<p>Declining isn't a real option either. Once a platform is a prerequisite for social life, for finding work or for keeping in touch with family, network effects make "just don't use it" expensive. Opting out becomes a privilege of people with the time, knowledge and alternatives to do it. Consent also stops at the individual. One user's data reveals things about people who never agreed to anything, such as the contacts in an address book or the relatives who share their DNA.</p>
+<p><strong>Privacy isn't secrecy.</strong> It is the freedom to decide what to reveal, to whom and in which context. You might tell your doctor and a support group about a diagnosis, but not your employer. Surveillance moves that decision from the individual to the company holding the data. The company can infer things users never disclosed. It mostly keeps those inferences to itself, because showing people what is known about them would feel creepy. Who sees an inference, and why, is then decided by profit rather than by the person it describes.</p>`,
         },
         {
           type: "realworld",
@@ -869,19 +890,19 @@ DDIA.registerDeepDive("ch12", {
               org: "Netflix Prize",
               year: "2006–2010",
               tag: "sparse data is a fingerprint",
-              html: "Narayanan and Shmatikov showed (preprint 2006, IEEE S&amp;P 2008) that \"anonymized\" Netflix Prize ratings could be re-identified by matching a handful of ratings and dates against public IMDb reviews. Netflix cancelled a planned second contest in 2010 after a lawsuit and an FTC inquiry.",
+              html: "Narayanan and Shmatikov showed that \"anonymized\" Netflix Prize ratings could be re-identified (preprint 2006, IEEE S&amp;P 2008). Matching a handful of ratings and dates against public IMDb reviews was enough. Netflix cancelled a planned second contest in 2010 after a lawsuit and an FTC inquiry.",
             },
             {
               org: "Strava Global Heatmap",
               year: "2018",
               tag: "aggregates leak too",
-              html: "In January 2018, analysts noticed that Strava's public heatmap of aggregated fitness-tracker activity revealed the layout of military bases and patrol routes in places such as Syria and Afghanistan: aggregated, \"anonymous\" location data exposing sensitive facts.",
+              html: "In January 2018, analysts noticed that Strava's public heatmap of aggregated fitness-tracker activity revealed the layout of military bases and patrol routes in places such as Syria and Afghanistan. Aggregated, \"anonymous\" location data was exposing sensitive facts.",
             },
             {
               org: "Cambridge Analytica",
               year: "2018–2019",
               tag: "one user's consent, others' data",
-              html: "Data on up to 87 million Facebook users was harvested through a personality-quiz app, most of them friends of the people who installed it. In 2019 the FTC fined Facebook $5 billion for privacy violations.",
+              html: "A personality-quiz app harvested data on up to 87 million Facebook users, most of them friends of the people who installed it. In 2019 the FTC fined Facebook $5 billion for privacy violations.",
             },
             {
               org: "Equifax",
@@ -894,7 +915,8 @@ DDIA.registerDeepDive("ch12", {
         {
           type: "text",
           html: `<h3>Why "anonymized" rarely is</h3>
-<p>Stripping names from a dataset feels like anonymization. Usually it isn't, because the remaining columns act as <strong>quasi-identifiers</strong>: values that are harmless one at a time but unique in combination. Latanya Sweeney estimated, from 1990 US census data, that ZIP code, birth date and sex alone single out about 87% of Americans; Philippe Golle's 2006 re-estimate put it at about 63%, still a clear majority. In 1997 she demonstrated what that means by joining "anonymized" health-insurance records of Massachusetts state employees with a voter roll bought for $20, and picking out the governor's medical records.</p>`,
+<p>Stripping names from a dataset feels like anonymization. Usually it isn't, because the remaining columns act as <strong>quasi-identifiers</strong>: values that are harmless one at a time but unique in combination.</p>
+<p>Latanya Sweeney estimated, from 1990 US census data, that ZIP code, birth date and sex alone single out about 87% of Americans. Philippe Golle's 2006 re-estimate put it at about 63%, still a clear majority. In 1997 Sweeney showed what that means. She joined "anonymized" health-insurance records of Massachusetts state employees with a voter roll bought for $20, and picked out the governor's medical records.</p>`,
         },
         {
           type: "diagram",
@@ -983,23 +1005,24 @@ DDIA.registerDeepDive("ch12", {
         },
         {
           type: "text",
-          html: `<p>High-dimensional, sparse data is even worse, because it works as a fingerprint: few people share your exact set of movie ratings or your exact daily movements. That is how researchers re-identified Netflix Prize users, and how de Montjoye et al. (2013) found that in a mobile-phone dataset of 1.5 million people, just four points in space and time were enough to single out 95% of them. Hashing a user ID doesn't help either. A hash is <strong>pseudonymization</strong>, not anonymization: it is still a stable identifier that can be joined across datasets, which is why GDPR still treats pseudonymized data as personal data.</p>
+          html: `<p>High-dimensional, sparse data (lots of attributes per person, and few people alike) is even worse, because it works as a fingerprint. Few people share your exact set of movie ratings or your exact daily movements. That is how researchers re-identified Netflix Prize users. It is also how de Montjoye et al. (2013) found that in a mobile-phone dataset of 1.5 million people, just four points in space and time were enough to single out 95% of them.</p>
+<p>Hashing a user ID doesn't help either. A hash is <strong>pseudonymization</strong>, not anonymization. It is still a stable identifier that can be joined across datasets, which is why GDPR still treats pseudonymized data as personal data.</p>
 <h3>Data as asset, liability and power</h3>
-<p>Behavioural data is valuable enough to be called an asset, and an industry of data brokers buys, combines and resells it, largely out of sight of the people it describes. But every stored record is also a <strong>liability</strong>. It can leak in a breach, be taken by an insider, be sold along with the company, or be demanded by a government. The book's advice is to weigh any collection not only against today's political environment, but against every future government and regime that might one day get hold of it.</p>
-<p>Knowledge is also power. An organization that can scrutinize millions of people while keeping its own models and inferences opaque holds a kind of power those people can't check, and that asymmetry is why surveillance matters even to people with "nothing to hide".</p>`,
+<p>Behavioural data is valuable enough to be called an asset. An industry of data brokers buys, combines and resells it, largely out of sight of the people it describes. But every stored record is also a <strong>liability</strong>. It can leak in a breach, be taken by an insider, be sold along with the company, or be demanded by a government. The book's advice is to weigh any collection against every future government and regime that might one day get hold of it, not only against today's political environment.</p>
+<p>Knowledge is also power. An organization can scrutinize millions of people while keeping its own models and inferences opaque. That is a kind of power those people can't check. The asymmetry is why surveillance matters even to people with "nothing to hide".</p>`,
         },
         {
           type: "analogy",
           title: "Remember the Industrial Revolution",
-          html: `<p>Industrialization brought enormous economic growth, along with polluted air and rivers, child labour and lethal working conditions. It took decades of regulation (environmental protection, safety rules, labour law) before societies kept the benefits without paying those costs. Bruce Schneier calls data "the pollution problem of the information age", with privacy protection as the matching environmental challenge. Like pollution, the harm is diffuse and delayed, it falls on people who didn't make the decision, and it is far cheaper to prevent at the source than to clean up afterwards.</p>`,
+          html: `<p>Industrialization brought enormous economic growth. It also brought polluted air and rivers, child labour and lethal working conditions. It took decades of regulation (environmental protection, safety rules, labour law) before societies kept the benefits without paying those costs. Bruce Schneier calls data "the pollution problem of the information age", with privacy protection as the matching environmental challenge. Like pollution, the harm is diffuse and delayed. It falls on people who didn't make the decision. And it is far cheaper to prevent at the source than to clean up afterwards.</p>`,
         },
         {
           type: "text",
           html: `<h3>Legislation and self-regulation</h3>
 <p>Regulation was already pointing this way when the book was written. The EU's 1995 Data Protection Directive required personal data to be collected for "specified, explicit and legitimate purposes", and to be adequate, relevant and not excessive for them. That clashes directly with the big-data habit of collecting everything and finding uses later. <strong>Purpose limitation</strong> and <strong>data minimization</strong> say the opposite: decide the purpose first, then collect only what it needs.</p>
-<p>The book argues that law alone isn't enough; the industry needs a culture shift. Treat users as humans, not as metrics to optimize. Explain how their data is used. Keep data only as long as it is needed, then <strong>purge it</strong>. Consider enforcing access with cryptography, not just policy.</p>
-<p>In a log-centric architecture, deletion has to be designed in, because immutable logs resist it (see Chapter 11's <a href="#/ch11/learn/state-and-immutability">limits of immutability</a>). Keep personal data out of events where you can, and encrypt the rest with per-user keys, so that deleting a key makes every copy unreadable (<strong>crypto-shredding</strong>). Deletions must also propagate: an erasure request has to reach every index, cache, warehouse table, feature store and backup derived from the original data.</p>
-<p>When data must be shared, release aggregates rather than rows, with minimum group sizes. <strong>Differential privacy</strong> goes further, adding calibrated noise so that the output provably reveals little about any one person; the US Census Bureau used it for its 2020 Census data products, at some cost in accuracy. And keep asking the future-government question: would this dataset be safe with whoever might hold it in ten years?</p>`,
+<p>The book argues that law alone isn't enough. The industry needs a culture shift. Treat users as humans, not as metrics to optimize. Explain how their data is used. Keep data only as long as it is needed, then <strong>purge it</strong>. Consider enforcing access with cryptography, not just policy.</p>
+<p>In a log-centric architecture, deletion has to be designed in, because immutable logs resist it (see Chapter 11's <a href="#/ch11/learn/state-and-immutability">limits of immutability</a>). Keep personal data out of events where you can. Encrypt the rest with per-user keys, so that deleting a key makes every copy unreadable. This is <strong>crypto-shredding</strong>. Deletions must also propagate: an erasure request has to reach every index, cache, warehouse table, feature store and backup derived from the original data.</p>
+<p>When data must be shared, release aggregates rather than rows, with minimum group sizes. <strong>Differential privacy</strong> goes further. It adds calibrated noise so that the output provably reveals little about any one person. The US Census Bureau used it for its 2020 Census data products, at some cost in accuracy. And keep asking the future-government question: would this dataset be safe with whoever might hold it in ten years?</p>`,
         },
         {
           type: "list",
@@ -1008,8 +1031,8 @@ DDIA.registerDeepDive("ch12", {
             "<strong>Purpose:</strong> write down what each field is for before collecting it. A field without a purpose isn't collected.",
             "<strong>Minimization:</strong> store the coarsest form that serves the purpose: a city rather than a GPS trace, an age band rather than a birth date.",
             "<strong>Retention:</strong> give every topic, table and backup an expiry, and actually purge.",
-            "<strong>Deletion in immutable logs:</strong> personal data kept outside events, per-user encryption keys for crypto-shredding, tombstones on compacted topics.",
-            "<strong>Propagation:</strong> deletion events that every derived view, cache, index and warehouse consumes, plus a reconciliation check that they did.",
+            "<strong>Deletion in immutable logs:</strong> keep personal data outside events, use per-user encryption keys for crypto-shredding, and add tombstones on compacted topics.",
+            "<strong>Propagation:</strong> send deletion events that every derived view, cache, index and warehouse consumes, and add a reconciliation check that they did.",
             "<strong>Access logging:</strong> record who read personal data and why, and review it.",
             "<strong>Breach threat model:</strong> assume the store will leak one day. What does an attacker learn, and how can you make it less?",
           ],
@@ -1018,67 +1041,67 @@ DDIA.registerDeepDive("ch12", {
           type: "callout",
           tone: "modern",
           title: "Since the book: privacy law with teeth",
-          html: `<ul><li><strong>GDPR</strong> (adopted 2016, applicable from 25 May 2018) turned purpose limitation, data minimization, storage limitation and the right to erasure into enforceable obligations, with fines of up to 4% of global annual turnover. In 2023 Meta was fined €1.2 billion under it over transfers of EU users' data to the US.</li><li><strong>California's CCPA</strong> (in effect from 2020) gave Californians the right to know what is collected about them, to have it deleted, and to opt out of its sale.</li><li><strong>Apple's App Tracking Transparency</strong> (iOS 14.5, April 2021) made tracking users across other companies' apps opt-in, by asking each user explicitly.</li></ul>`,
+          html: `<ul><li><strong>GDPR</strong> (adopted 2016, applicable from 25 May 2018) turned purpose limitation, data minimization, storage limitation and the right to erasure into enforceable obligations. Fines can reach 4% of global annual turnover. In 2023 Meta was fined €1.2 billion under it over transfers of EU users' data to the US.</li><li><strong>California's CCPA</strong> (in effect from 2020) gave Californians the right to know what is collected about them, to have it deleted, and to opt out of its sale.</li><li><strong>Apple's App Tracking Transparency</strong> (iOS 14.5, April 2021) made tracking users across other companies' apps opt-in, by asking each user explicitly.</li></ul>`,
         },
         {
           type: "callout",
           tone: "interview",
           title: "Interview angle: right to erasure in a log-centric system",
-          html: `<p>The weak answer deletes a row from the main database. A strong answer starts with a question: where are all the copies? Every consumer of the log made its own, so you need a <strong>data inventory</strong> (lineage from each topic to every view, cache, index, warehouse table, feature store and third-party export). Then make deletion a first-class event: append an erasure event for the user, and require every consumer to handle it and confirm.</p>
-<p>For the immutable parts (the log itself, old segments, backups), use crypto-shredding: personal fields are encrypted with a per-user key held in a separate, mutable key store, and deleting the key makes every copy unreadable. Remember that the key store has backups too, so give them a short retention. Finish with verification: a job that checks the user ID no longer resolves anywhere, and a deadline (GDPR expects a response without undue delay, normally within a month). Models already trained on the data are the hard edge case; acknowledge it, for example with a retraining schedule.</p>`,
+          html: `<p>The weak answer deletes a row from the main database. Interviewers want to hear you ask where all the copies are. A good answer goes like this. Every consumer of the log made its own copy, so you need a <strong>data inventory</strong>. That means lineage from each topic to every view, cache, index, warehouse table, feature store and third-party export. Then make deletion a first-class event. Append an erasure event for the user, and require every consumer to handle it and confirm.</p>
+<p>For the immutable parts (the log itself, old segments, backups), use crypto-shredding. Encrypt personal fields with a per-user key held in a separate, mutable key store. Deleting the key makes every copy unreadable. Remember that the key store has backups too, so give them a short retention. Finish with verification: a job that checks the user ID no longer resolves anywhere, and a deadline. GDPR expects a response without undue delay, normally within a month. Models already trained on the data are the hard edge case. Acknowledge it, for example with a retraining schedule.</p>`,
         },
         {
           type: "text",
           html: `<h3>A world worth living in</h3>
-<p>The book closes on exactly this note. The techniques in its chapters, replication, partitioning, transactions, logs, derived views and end-to-end checks, are powerful, and that power is the reason their use deserves thought. Engineers are responsible not only for whether a system is technically correct, but for whether it treats the people whose data flows through it with humanity and respect. Build systems you would be comfortable being on the other side of, and help make a world worth living in.</p>`,
+<p>The book closes on exactly this note. Its techniques are replication, partitioning, transactions, logs, derived views and end-to-end checks. They can do a great deal, and that is why their use deserves thought. Engineers are responsible not only for whether a system is technically correct, but for whether it treats the people whose data flows through it with humanity and respect. Build systems you would be comfortable being on the other side of, and help make a world worth living in.</p>`,
         },
         {
           type: "quiz",
           q: "Your system keeps every user event forever in an immutable Kafka log from which all views are derived. A user exercises their right to erasure. What is the most robust design?",
           options: [
-            "Delete the user's row from the main database; the log is internal, so it doesn't matter",
+            "Delete the user's row from the main database. The log is internal, so it doesn't matter",
             "Append a \"user deleted\" event and let consumers hide the user in their views",
-            "Encrypt each user's personal fields with a per-user key and delete the key (crypto-shredding), propagate a deletion event so every derived view, cache and index purges the data, and bound the retention of raw logs and backups",
+            "Encrypt each user's personal fields with a per-user key and delete the key (crypto-shredding). Propagate a deletion event so every derived view, cache and index purges the data. Bound the retention of raw logs and backups",
             "Rewrite the whole log without the user's events once a year",
           ],
           answer: 2,
-          explain: "In a log-centric system the data lives in the log and in every view derived from it. Option B is the tempting one because it is how event sourcing usually models change, but hiding is not deleting: the original events, and any view that ignores the new event, still hold the data. Deleting only the primary row (A) leaves copies everywhere, and an annual rewrite (D) leaves the data around for up to a year. Crypto-shredding makes the immutable copies unreadable, and deletion events make derived views forget.",
+          explain: "In a log-centric system the data lives in the log and in every view derived from it. Option B is the tempting one, because it is how event sourcing usually models change. But hiding is not deleting. The original events still hold the data, and so does any view that ignores the new event. Deleting only the primary row (A) leaves copies everywhere. An annual rewrite (D) leaves the data around for up to a year. Crypto-shredding makes the immutable copies unreadable, and deletion events make derived views forget.",
         },
       ],
     },
   ],
 
   takeaways: [
-    "No database does everything. Decide which system is the record and make every other store a <strong>derived view</strong> that applies one ordered log deterministically, so views can lag but never diverge. Across logs there is no order for free: record <strong>causal dependencies</strong> explicitly.",
-    "Keep raw events and deterministic code, and fixing history becomes <strong>replaying</strong> it: run the new version beside the old one, compare, switch reads, roll back if needed. The lesson of the Lambda architecture: never maintain the same logic twice.",
-    "Indexes, caches and materialized views are one decision: how much work to do on the <strong>write path</strong> versus the <strong>read path</strong>. Pushing changes to clients extends the write path all the way to the screen.",
-    "Each layer's guarantee stops at its own boundary. <strong>Exactly-once is an end-to-end property</strong>, achieved with an operation ID minted at the origin and checked where the effect lands.",
-    "Constraints don't need distributed transactions: route conflicting requests to one log partition, decide sequentially, and split multi-partition work into <strong>idempotent, ID-tagged</strong> instructions.",
-    "Separate <strong>timeliness</strong> (heals by waiting) from <strong>integrity</strong> (never heals by itself). Protect integrity everywhere, and buy timeliness, through coordination, only where an apology would cost too much.",
-    "Assume nothing is perfect: <strong>verify end to end</strong> by reconciling derived data with its source, restoring backups, and designing for auditability.",
+    "No database does everything. Decide which system is the record. Make every other store a <strong>derived view</strong> that applies one ordered log deterministically, so views can lag but never diverge. Across separate logs there is no order for free, so record <strong>causal dependencies</strong> explicitly.",
+    "Keep the raw events and write deterministic code, and fixing history becomes <strong>replaying</strong> it. Run the new version beside the old one, compare, switch reads over, and roll back if needed. The lesson of the Lambda architecture is to never maintain the same logic twice.",
+    "Indexes, caches and materialized views all answer one question: how much work to do on the <strong>write path</strong> versus the <strong>read path</strong>. Pushing changes to clients extends the write path all the way to the screen.",
+    "Each layer's guarantee stops at its own boundary. <strong>Exactly-once is an end-to-end property</strong>. You get it with an operation ID created at the origin and checked where the effect lands.",
+    "Constraints don't need distributed transactions. Route conflicting requests to one log partition and decide them one at a time. Split multi-partition work into <strong>idempotent, ID-tagged</strong> instructions.",
+    "Separate <strong>timeliness</strong> (heals by waiting) from <strong>integrity</strong> (never heals by itself). Protect integrity everywhere. Pay for timeliness, through coordination, only where an apology would cost too much.",
+    "Assume nothing is perfect. <strong>Verify end to end</strong>: reconcile derived data with its source, restore your backups, and design for auditability.",
     "Data systems make decisions about people. Models extrapolate past bias and can fulfil their own predictions, and every retained event is a liability. <strong>Collect less, keep it for less time, and build in accountability.</strong>",
   ],
 
   connections: [
-    { to: "ch11", html: "Change data capture, event sourcing, log-based brokers, the dual-write problem, stream joins, deletion in immutable logs and exactly-once processing are the building blocks this chapter composes into an architecture." },
-    { to: "ch10", html: "Batch jobs as pure functions over immutable inputs, producing derived outputs, is the model this chapter generalizes; reprocessing history is a batch job over the log." },
-    { to: "ch9", html: "A total order of events is total order broadcast, which is equivalent to consensus, and uniqueness constraints need consensus too. Two-phase commit (and the saga alternative) is the distributed-transaction route this chapter argues against for integration. Lamport and vector clocks help with causality only if consumers wait for all their inputs." },
-    { to: "ch7", html: "Single-threaded processing of each log partition is actual serial execution, scaled out by partitioning. The request-ID pattern complements atomicity to make retries safe, and lost updates and write skew are what constraint enforcement must prevent." },
-    { to: "ch5", html: "A derived view is like a follower applying a replication log, and building a new index mirrors setting up a new follower. Offline clients and multi-leader conflicts reappear when state is pushed to devices; CRDTs help with causality but not with side effects." },
-    { to: "ch3", html: "Indexes, caches and materialized views are where the write path meets the read path; the inverted index of a search engine is the running example of that boundary." },
-    { to: "ch6", html: "Partitioning by the constrained key is what lets stream-based constraint enforcement scale, and global secondary indexes are better maintained asynchronously from a log." },
-    { to: "ch2", html: "The normalization debate returns as system of record versus derived data: keep the record normalized and let derived views denormalize deliberately. Using a specialized store for each access pattern (polyglot persistence) creates the problem that data integration solves." },
-    { to: "ch4", html: "Reprocessing makes schema evolution possible far beyond adding optional fields, and events on a shared log become contracts that need compatible schemas." },
-    { to: "ch8", html: "Trust-but-verify questions the system model itself (crash-recovery with no corruption). Byzantine fault tolerance underlies blockchains, and checksums are the simplest end-to-end check." },
-    { to: "ch1", html: "Twitter's choice between fan-out on write and on read is another instance of moving the write/read boundary; evolvability and operability motivate unbundling and reprocessing." },
+    { to: "ch11", html: "The building blocks this chapter composes into an architecture are change data capture, event sourcing, log-based brokers, the dual-write problem, stream joins, deletion in immutable logs and exactly-once processing." },
+    { to: "ch10", html: "This chapter generalizes the batch model: jobs that act as pure functions over immutable inputs and produce derived outputs. Reprocessing history is a batch job over the log." },
+    { to: "ch9", html: "A total order of events is total order broadcast, which is equivalent to consensus. Uniqueness constraints need consensus too. Two-phase commit, and the saga as its alternative, is the distributed-transaction route this chapter argues against for integration. Lamport and vector clocks help with causality only if consumers wait for all their inputs." },
+    { to: "ch7", html: "Single-threaded processing of each log partition is actual serial execution, scaled out by partitioning. The request-ID pattern works alongside atomicity to make retries safe. Lost updates and write skew are what constraint enforcement must prevent." },
+    { to: "ch5", html: "A derived view is like a follower applying a replication log, and building a new index mirrors setting up a new follower. Offline clients and multi-leader conflicts reappear when state is pushed to devices. CRDTs help with causality but not with side effects." },
+    { to: "ch3", html: "Indexes, caches and materialized views are where the write path meets the read path. The inverted index of a search engine is the running example of that boundary." },
+    { to: "ch6", html: "Partitioning by the constrained key lets stream-based constraint enforcement scale. Global secondary indexes are better maintained asynchronously from a log." },
+    { to: "ch2", html: "The normalization debate returns as system of record versus derived data. Keep the record normalized and let derived views denormalize deliberately. Using a specialized store for each access pattern (polyglot persistence) creates the problem that data integration solves." },
+    { to: "ch4", html: "Reprocessing makes schema evolution possible far beyond adding optional fields. Events on a shared log become contracts that need compatible schemas." },
+    { to: "ch8", html: "Trust-but-verify questions the system model itself: crash-recovery with no corruption. Byzantine fault tolerance underlies blockchains. Checksums are the simplest end-to-end check." },
+    { to: "ch1", html: "Twitter's choice between fan-out on write and fan-out on read is another case of moving the write/read boundary. Evolvability and operability motivate unbundling and reprocessing." },
   ],
 
   furtherReading: [
-    { title: "Saltzer, Reed and Clark, \"End-to-End Arguments in System Design\" (ACM TOCS, 1984)", url: "https://web.mit.edu/Saltzer/www/publications/endtoend/endtoend.pdf", note: "The original argument, with the careful file transfer example; short, and still the clearest statement of why lower layers can't guarantee correctness on their own." },
+    { title: "Saltzer, Reed and Clark, \"End-to-End Arguments in System Design\" (ACM TOCS, 1984)", url: "https://web.mit.edu/Saltzer/www/publications/endtoend/endtoend.pdf", note: "The original argument, with the careful file transfer example. It's short, and still the clearest statement of why lower layers can't guarantee correctness on their own." },
     { title: "Jay Kreps, \"The Log: What every software engineer should know about real-time data's unifying abstraction\" (2013)", url: "https://www.linkedin.com/blog/engineering/distributed-systems/log-what-every-software-engineer-should-know-about-real-time-datas-unifying", note: "The essay behind the log-as-backbone architecture, from one of Kafka's creators." },
     { title: "Jay Kreps, \"Questioning the Lambda Architecture\" (O'Reilly Radar, 2014)", url: "https://www.oreilly.com/radar/questioning-the-lambda-architecture/", note: "Where the Kappa architecture got its name and its reprocessing recipe." },
     { title: "Martin Kleppmann, \"Turning the database inside-out with Apache Samza\" (2015)", url: "https://www.confluent.io/blog/turning-the-database-inside-out-with-apache-samza/", note: "The talk-turned-article that this chapter's unbundling section grows out of." },
-    { title: "Akidau et al., \"The Dataflow Model\" (VLDB 2015)", url: "https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf", note: "Unifies batch and streaming with event-time windows, triggers and watermarks; the basis of Apache Beam." },
+    { title: "Akidau et al., \"The Dataflow Model\" (VLDB 2015)", url: "https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf", note: "Unifies batch and streaming with event-time windows, triggers and watermarks. It is the basis of Apache Beam." },
     { title: "Pat Helland and Dave Campbell, \"Building on Quicksand\" (CIDR 2009)", url: "https://arxiv.org/abs/0909.1788", note: "Why real systems act on guesses and fix things with apologies: the foundation of loosely interpreted constraints." },
     { title: "Bailis et al., \"Coordination Avoidance in Database Systems\" (PVLDB 2014, presented at VLDB 2015)", url: "https://www.vldb.org/pvldb/vol8/p185-bailis.pdf", note: "Formalizes which invariants can be maintained without coordination (invariant confluence)." },
     { title: "Kleppmann et al., \"Local-first software: You own your data, in spite of the cloud\" (Ink & Switch, 2019)", url: "https://www.inkandswitch.com/essay/local-first/", note: "Where the offline-capable, push-based clients of this chapter went next." },

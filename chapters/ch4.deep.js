@@ -3,9 +3,10 @@
 // Part 2 (Avro, the merits of schemas, and the three dataflow modes) lives in ch4.deep2.js.
 // Authoring guide: docs/AUTHORING.md
 DDIA.registerDeepDive("ch4", {
-  hook: `<p>Here is a scenario (made up, but every piece of it happens somewhere every day). A social app is halfway through a rolling deploy: 3 of its 12 servers already run v2, which adds an optional <code>photoUrl</code> field to the user profile. Profiles are stored as one JSON document per user. Maya uploads a profile photo; a v2 server writes <code>photoUrl</code> into her document. Ten seconds later she fixes a typo in her bio, and that request lands on a v1 server. It decodes the document into its <code>User</code> class, which has no <code>photoUrl</code> property, changes the bio and writes the whole object back. <strong>Her photo is gone.</strong> No error, no crash, no schema change, nothing in the logs.</p>
-<p>That mixed-version state is not an accident of one bad deploy. It is every deploy at every company: servers run two versions for minutes, phones run last year's app for months, and records written five years ago are still in the store. When the versions disagree about what the bytes mean, the damage can be enormous. On 1 August 2012, Knight Capital deployed new trading code to seven of its eight servers; the eighth gave a repurposed flag its old meaning, woke up long-retired code, and the firm lost <strong>more than $440 million in about 45 minutes</strong>.</p>
-<p>This chapter's question: <strong>how do you encode data so that old and new code can keep reading, and not destroying, each other's bytes?</strong> First come the formats, from one-line built-in serialization through JSON to schema-driven binary encodings, then the three paths data takes between versions: databases, service calls and messages. In the <a href="#/ch4/learn/dataflow-databases">rolling-upgrade visualization</a> you can recreate Maya's lost photo, then fix it.</p>`,
+  hook: `<p>Here is a scenario. It's made up, but every piece of it happens somewhere every day. A social app is halfway through a rolling deploy: 3 of its 12 servers already run v2. Version 2 adds an optional <code>photoUrl</code> field to the user profile. Profiles are stored as one JSON document per user.</p>
+<p>Maya uploads a profile photo, and a v2 server writes <code>photoUrl</code> into her document. Ten seconds later she fixes a typo in her bio, and that request lands on a v1 server. It decodes the document into its <code>User</code> class, which has no <code>photoUrl</code> property. It changes the bio and writes the whole object back. <strong>Her photo is gone.</strong> No error, no crash, no schema change, nothing in the logs.</p>
+<p>That mixed-version state isn't an accident of one bad deploy. It's every deploy at every company. Servers run two versions for minutes, phones run last year's app for months, and records written five years ago are still in the store. When the versions disagree about what the bytes mean, the damage can be enormous. On 1 August 2012, Knight Capital deployed new trading code to seven of its eight servers. The eighth server gave a repurposed flag its old meaning and woke up long-retired code. The firm lost <strong>more than $440 million in about 45 minutes</strong>.</p>
+<p>This chapter asks one question: <strong>how do you encode data so that old and new code can keep reading, and not destroying, each other's bytes?</strong> We start with the formats, from one-line built-in serialization through JSON to schema-driven binary encodings. Then we follow the three paths data takes between versions: databases, service calls and messages. In the <a href="#/ch4/learn/dataflow-databases">rolling-upgrade visualization</a> you can recreate Maya's lost photo, then fix it.</p>`,
   sections: [
     // ------------------------------------------------------------------ 1
     {
@@ -14,26 +15,27 @@ DDIA.registerDeepDive("ch4", {
       kicker: "Motivation",
       concepts: ["encoding-serialization", "rolling-upgrade", "backward-compatibility", "forward-compatibility"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Servers are upgraded a few at a time, and old apps and records stay around for years, so old and new code keep reading each other's data. The fix is to store data in a form that both can read.</p>` },
         {
           type: "problem",
           html: `<p>Version 2 of your app adds a field. The obvious plan: stop every server, rewrite every stored record into the new shape, then start v2 everywhere at once. Each part of that plan fails in practice.</p>
 <ul>
 <li><strong>Stopping the world</strong> means downtime, which most services can't afford. So servers are upgraded a few at a time, and v1 and v2 run side by side for minutes or hours.</li>
-<li><strong>Upgrading every client</strong> is impossible. Mobile and desktop apps update when their users get around to it (some never), and partners' integrations update on their owners' schedule. Last year's app keeps calling today's API.</li>
-<li><strong>Migrating all data first</strong> means rewriting terabytes for every new field, slowly and riskily, while new writes keep arriving in both shapes during the migration. So records written years ago stay in their old shape.</li>
+<li><strong>Upgrading every client</strong> is impossible. Mobile and desktop apps update when their users get around to it, and some never do. Partners' integrations update on their owners' schedule. Last year's app keeps calling today's API.</li>
+<li><strong>Migrating all data first</strong> means rewriting terabytes for every new field. That's slow and risky, and new writes keep arriving in both shapes during the migration. So records written years ago stay in their old shape.</li>
 </ul>
-<p>Mixed versions are not an edge case of deploys; they are the normal state of a running system. If v1 crashes on bytes written by v2, or quietly drops the field it doesn't understand, every deploy (and every rollback) is a gamble.</p>`,
+<p>Mixed versions aren't an edge case of deploys. They're the normal state of a running system. If v1 crashes on bytes written by v2, or quietly drops a field it doesn't understand, every deploy (and every rollback) is a gamble.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat every encoded byte as a <strong>message between different versions of your code</strong>, and pick encodings that keep both directions working: new code reading old data (<strong>backward compatibility</strong>) and old code reading new data (<strong>forward compatibility</strong>).</p>`,
+          html: `<p>Treat every encoded byte as a <strong>message between different versions of your code</strong>. Pick encodings that work in both directions. New code must be able to read old data (<strong>backward compatibility</strong>). Old code must be able to read new data (<strong>forward compatibility</strong>).</p>`,
         },
         {
           type: "text",
           html: `<h3>Two representations of the same data</h3>
-<p>Inside a running program, data lives in objects, structs, lists, arrays, hash maps and trees. These structures are built for fast CPU access: a <code>User</code> object holds a pointer to its name string and another to a list, which holds pointers to more strings. A pointer is a memory address, and an address means nothing to another process, another machine, or tomorrow's run of the same program.</p>
-<p>So whenever data leaves a process, it has to become a <strong>self-contained sequence of bytes</strong> (JSON text, a Protobuf message) from which another program can rebuild its own in-memory structures. Turning memory into bytes is <strong>encoding</strong>, also called serialization or marshalling. The reverse is <strong>decoding</strong>: parsing, deserialization, unmarshalling.</p>
-<p>One name clash to defuse early: this kind of "serialization" has nothing to do with <em>serializable isolation</em>, the strongest transaction isolation level (Chapter 7). To avoid the overload, this chapter mostly says encoding.</p>`,
+<p>Inside a running program, data lives in objects, structs, lists, arrays, hash maps and trees. These structures are built for fast CPU access. A <code>User</code> object holds a pointer to its name string and another pointer to a list, which in turn points to more strings. A pointer is a memory address. An address means nothing to another process, another machine, or tomorrow's run of the same program.</p>
+<p>So whenever data leaves a process, it has to become a <strong>self-contained sequence of bytes</strong>, such as JSON text or a Protobuf message. Another program can rebuild its own in-memory structures from those bytes. Turning memory into bytes is <strong>encoding</strong>, also called serialization or marshalling. The reverse is <strong>decoding</strong>, also called parsing, deserialization or unmarshalling.</p>
+<p>One name clash to defuse early. This kind of "serialization" has nothing to do with <em>serializable isolation</em>, the strongest transaction isolation level (Chapter 7). To avoid the confusion, this chapter mostly says "encoding".</p>`,
         },
         {
           type: "diagram",
@@ -133,22 +135,22 @@ DDIA.registerDeepDive("ch4", {
   </g>
   <text x="180" y="362" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">… 33 bytes, ready for a file, socket or queue</text>
 </svg>`,
-          caption: `The same record twice. The object graph on the left only makes sense inside one process's memory; the bytes on the right (the first 16 of its Protocol Buffers encoding; violet bytes carry the field tags) mean the same thing to any program that knows the format.`,
+          caption: `The same record twice. The object graph on the left only makes sense inside one process's memory. The bytes on the right mean the same thing to any program that knows the format. They are the first 16 bytes of its Protocol Buffers encoding, and the violet ones carry the field tags.`,
         },
         {
           type: "text",
           html: `<h3>Every process boundary is an encoding boundary</h3>
-<p>You encode when you write a file or a database row, send a request over the network, put a message on a queue or store a value in a cache. Each of those byte sequences may later be read by a different program, or by a different <em>version</em> of the same program, and that second case is what this chapter is about.</p>
-<p>Chapter 1 argued that systems must be <strong>evolvable</strong>: features change, so the shape of the data changes with them. A relational database enforces one schema at a time, yet after <code>ALTER TABLE ... ADD COLUMN</code> every row written before it is still there. A schema-on-read document store (<a href="#/ch2/learn/schema-flexibility">Chapter 2</a>) holds a mixture of every shape your code has ever written. And a code change never lands everywhere at the same instant:</p>
+<p>You encode whenever you write a file or a database row, or send a request over the network. The same goes for putting a message on a queue or storing a value in a cache. Each of those byte sequences may later be read by a different program. It may also be read by a different <em>version</em> of the same program, and that second case is what this chapter is about.</p>
+<p>Chapter 1 argued that systems must be <strong>evolvable</strong>. Features change, so the shape of the data changes with them. A relational database enforces one schema at a time, yet after <code>ALTER TABLE ... ADD COLUMN</code> every row written before it is still there. A schema-on-read document store (<a href="#/ch2/learn/schema-flexibility">Chapter 2</a>) holds a mixture of every shape your code has ever written. On top of that, a code change never lands everywhere at the same instant:</p>
 <ul>
-<li><strong>Servers</strong> get a <strong>rolling upgrade</strong> (a staged rollout): deploy the new version to a few nodes, check they are healthy, then continue. There is no downtime, small and frequent releases become cheap, and a bad release is caught while it runs on a few machines and rolled back. The price: old and new versions run side by side, sharing the same data.</li>
+<li><strong>Servers</strong> get a <strong>rolling upgrade</strong>, meaning a staged rollout. You deploy the new version to a few nodes, check that they are healthy, then continue. There is no downtime, and small, frequent releases become cheap. A bad release is caught while it runs on only a few machines, and you roll it back. The price is that old and new versions run side by side, sharing the same data.</li>
 <li><strong>Clients</strong> are at the mercy of their users. An installed app may go months or years without an update, so your API keeps serving every client version still in the wild.</li>
 <li><strong>Stored data</strong> outlives them all. A record written five years ago is read by code deployed this morning.</li>
 </ul>`,
         },
         {
           type: "analogy",
-          html: `<p>Writing to a database is leaving a letter for your future self, and the future self who opens it may have learned new words in the meantime. A deploy is a period when two generations share one mailbox: v1 and v2 each read letters the other wrote, and each must be able to put back a letter it only half understood without tearing out the pages it couldn't read.</p>`,
+          html: `<p>Writing to a database is like leaving a letter for your future self. By the time you open it, you may have learned new words. A deploy is a period when two generations share one mailbox. Both v1 and v2 read letters the other wrote. Each must be able to put back a letter it only half understood, without tearing out the pages it couldn't read.</p>`,
         },
         {
           type: "diagram",
@@ -176,16 +178,17 @@ DDIA.registerDeepDive("ch4", {
   <text x="287" y="186" font-size="13" text-anchor="middle" style="fill: var(--viz-muted)">trivial</text>
   <text x="180" y="248" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">rolling deploys and rollbacks need both</text>
 </svg>`,
-          caption: `Only the two off-diagonal cells are interesting. Backward compatibility is the one developers remember; forward compatibility is the one that bites during deploys and rollbacks.`,
+          caption: `Only the two off-diagonal cells are interesting. Developers remember backward compatibility. Forward compatibility is the one that bites during deploys and rollbacks.`,
         },
         {
           type: "text",
           html: `<h3>Backward and forward, precisely</h3>
-<p><strong>Backward compatibility</strong>: newer code can read data written by older code. <strong>Forward compatibility</strong>: older code can read data written by newer code. A way to remember it: with backward, the new code looks <em>back</em> at old data; with forward, the old code copes with data from its future.</p>
-<p>Backward compatibility is usually the easy one. Whoever writes v2 knows exactly what v1 wrote and can handle it explicitly ("no <code>photoUrl</code>? show the default avatar"). Forward compatibility is harder because v1 was written before v2 existed. It can't anticipate what will be added, so all it can do is follow a general rule: <strong>ignore what you don't recognize</strong>, and ideally <strong>keep it</strong>, so the unknown data survives if v1 writes the record back. Maya's photo was lost because v1 ignored the field without keeping it.</p>
-<p>Rollbacks make forward compatibility unavoidable. Rolling back code never rolls back data: whatever v2 wrote before you reverted is still in the database, the caches and the queues, and now only v1 is left to read it. Even a team that "only ever moves forward" needs old code to survive new data.</p>
+<p><strong>Backward compatibility</strong> means newer code can read data written by older code. <strong>Forward compatibility</strong> means older code can read data written by newer code. Here's a way to remember it. With backward, the new code looks <em>back</em> at old data. With forward, the old code copes with data from its future.</p>
+<p>Backward compatibility is usually the easy one. Whoever writes v2 knows exactly what v1 wrote and can handle it explicitly: no <code>photoUrl</code>? Show the default avatar. Forward compatibility is harder, because v1 was written before v2 existed. It can't anticipate what will be added. All it can do is follow a general rule: <strong>ignore what you don't recognize</strong>, and ideally <strong>keep it</strong>. Then the unknown data survives if v1 writes the record back. Maya's photo was lost because v1 ignored the field without keeping it.</p>
+<p>Rollbacks make forward compatibility unavoidable. Rolling back code never rolls back data. Whatever v2 wrote before you reverted is still in the database, the caches and the queues, and now only v1 is left to read it. Even a team that "only ever moves forward" needs old code to survive new data.</p>
 <h3>How to judge a format</h3>
-<p>The chapter has two halves. First the formats: language-specific serialization, textual formats such as JSON, and the schema-driven binary formats Thrift, Protocol Buffers and Avro. Then the three ways data flows between versions (through databases, through service calls, through asynchronous messages), each with its own compatibility contract. Ask six questions of every format: does it support both compatibility directions, can every language you use read it, how big is it, how fast does it encode and decode, can a human read it, and is it safe to decode bytes from someone you don't trust?</p>`,
+<p>The chapter has two halves. The first covers the formats: language-specific serialization, textual formats such as JSON, and the schema-driven binary formats Thrift, Protocol Buffers and Avro. The second covers the three ways data flows between versions: through databases, through service calls and through asynchronous messages. Each flow has its own compatibility contract.</p>
+<p>Ask six questions of every format. Does it support both compatibility directions, and can every language you use read it? How big is it, and how fast does it encode and decode? Can a human read it, and is it safe to decode bytes from someone you don't trust?</p>`,
         },
         {
           type: "realworld",
@@ -204,24 +207,24 @@ DDIA.registerDeepDive("ch4", {
               org: "Y2K",
               year: "1990s",
               tag: "data outlives code",
-              html: `Two-digit years saved scarce bytes in the 1960s to 80s, on the assumption that the programs would be retired long before 2000. The code and its data outlived that assumption, and fixing them took a worldwide remediation effort in the late 1990s.`,
+              html: `Two-digit years saved scarce bytes in the 1960s to 80s, on the assumption that the programs would be retired long before 2000. The code and its data outlived that assumption, and fixing them took a worldwide cleanup effort in the late 1990s.`,
             },
             {
               org: "Google Play",
               tag: "clients you can't upgrade",
-              html: `An Android app can't make its users upgrade on its own. Play's in-app updates API offers an "immediate" flow that blocks the app until the user updates, but only apps that build it in get that, and users can switch auto-updates off. Backends keep serving old app versions for a long time.`,
+              html: `An Android app can't make its users upgrade on its own. Play's in-app updates API offers an "immediate" flow that blocks the app until the user updates. Only apps that build it in get that, and users can switch auto-updates off. Backends keep serving old app versions for a long time.`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Since the book was written (2017), the deployment pipeline has made mixed versions permanent. Teams practicing continuous deployment ship many times a day, canary releases route a small slice of traffic to a new version for hours before the rest follows, feature flags switch code paths per user, and Kubernetes rolls pods gradually by default. At any moment part of a fleet runs a different version from the rest, so compatibility is a property you maintain all the time, not a box you tick at release time.</p>`,
+          html: `<p>Since the book was written (2017), deployment pipelines have made mixed versions permanent. Teams that practice continuous deployment ship many times a day. Canary releases route a small slice of traffic to a new version for hours before the rest follows. Feature flags switch code paths per user. Kubernetes rolls pods out gradually by default. At any moment part of a fleet runs a different version from the rest. So compatibility is something you maintain all the time, not a box you tick at release time.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Whenever a design changes a data format (a new field, a renamed column, a new event type), interviewers listen for one question: <em>which versions coexist, and in which direction does the data flow?</em> A strong answer names the writers and the readers, estimates how long versions overlap (minutes for a deploy, months for mobile clients, years for stored data), says which direction each pair needs (backward, forward or both), and explains what happens on rollback. "We'll migrate everything and deploy at once" is the red flag.</p>`,
+          html: `<p>A new field, a renamed column or a new event type all change a data format. Whenever one does, interviewers listen for one question: <em>which versions coexist, and in which direction does the data flow?</em> A good answer goes like this. Name the writers and the readers. Estimate how long versions overlap: minutes for a deploy, months for mobile clients, years for stored data. Say which direction each writer and reader pair needs: backward, forward or both. Then explain what happens on rollback. "We'll migrate everything and deploy at once" is the red flag.</p>`,
         },
         {
           type: "quiz",
@@ -233,7 +236,7 @@ DDIA.registerDeepDive("ch4", {
             "Both, because v1 and v2 were reading the same records at the same time",
           ],
           answer: 1,
-          explain: `Old code reading newer data is forward compatibility. Option A is the tempting one, but it gets the direction backwards: backward compatibility means new code reading old data, and it is v1 that is doing the reading here. Option C is wrong because rolling back code never rolls back data, which is exactly why forward compatibility matters even if you only ever plan to move forward.`,
+          explain: `Old code reading newer data is forward compatibility. Option A is the tempting one, but it gets the direction backwards. Backward compatibility means new code reading old data, and here it's v1 doing the reading. Option C is wrong because rolling back code never rolls back data. That is exactly why forward compatibility matters even if you only ever plan to move forward.`,
         },
       ],
     },
@@ -244,10 +247,11 @@ DDIA.registerDeepDive("ch4", {
       kicker: "Formats",
       concepts: ["language-specific-encoding"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Every mainstream language can save an object as bytes in one line, but those bytes only work in that language. Worse, loading them can run code chosen by whoever wrote them, so use a format that carries plain data only.</p>` },
         {
           type: "problem",
-          html: `<p>Every mainstream language ships a one-liner that turns any object graph into bytes: Java's <code>java.io.Serializable</code>, Python's <code>pickle</code>, Ruby's <code>Marshal</code>, plus third-party libraries such as Kryo for Java. There's no schema to write, no mapping code, and arbitrary classes just work.</p>
-<p>But the bytes encode <em>your language's</em> class names and object internals. Another language can't read them. Renaming or moving a class can make old data unreadable. Worst of all, the decoder must be willing to instantiate whatever classes the bytes name, so whoever controls the bytes can often pick classes whose decoding hooks end up running commands on your server.</p>`,
+          html: `<p>Every mainstream language ships a one-liner that turns any object graph into bytes. Java has <code>java.io.Serializable</code>, Python has <code>pickle</code> and Ruby has <code>Marshal</code>. Third-party libraries such as Kryo do the same for Java. There's no schema to write, no mapping code, and arbitrary classes just work.</p>
+<p>But the bytes encode <em>your language's</em> class names and object internals. Another language can't read them. Renaming or moving a class can make old data unreadable. Worst of all, the decoder has to build whatever classes the bytes name. So whoever controls the bytes can often pick classes whose decoding hooks end up running commands on your server.</p>`,
         },
         {
           type: "idea",
@@ -255,8 +259,8 @@ DDIA.registerDeepDive("ch4", {
         },
         {
           type: "text",
-          html: `<p>Built-in serialization exists because it is genuinely convenient. Java's <code>ObjectOutputStream.writeObject()</code> walks an object graph, writes each object's class description and field values, and records shared references, so cycles and repeated objects come back intact. <code>ObjectInputStream.readObject()</code> reverses the process. Python's <code>pickle.dumps</code> / <code>pickle.loads</code> and Ruby's <code>Marshal.dump</code> / <code>Marshal.load</code> work the same way. You get persistence or caching in one line, without designing a format.</p>
-<p>The catch is in how objects get rebuilt. The byte stream doesn't only hold values; it holds <strong>instructions</strong>: which class to instantiate, which function to call, with which arguments. Python makes this unusually easy to see:</p>`,
+          html: `<p>Built-in serialization exists because it is genuinely convenient. Java's <code>ObjectOutputStream.writeObject()</code> walks an object graph. It writes each object's class description and field values, and it records shared references, so cycles and repeated objects come back intact. <code>ObjectInputStream.readObject()</code> reverses the process. Python's <code>pickle.dumps</code> / <code>pickle.loads</code> and Ruby's <code>Marshal.dump</code> / <code>Marshal.load</code> work the same way. You get persistence or caching in one line, without designing a format.</p>
+<p>The catch is in how objects get rebuilt. The byte stream doesn't only hold values. It also holds <strong>instructions</strong>: which class to instantiate, which function to call, with which arguments. Python makes this unusually easy to see:</p>`,
         },
         {
           type: "code",
@@ -277,15 +281,16 @@ print(data)
 
 obj = pickle.loads(data)   # prints: this ran during unpickling
 print(obj)                 # None, i.e. whatever print() returned`,
-          caption: `The receiving process doesn't need the <code>Innocent</code> class at all: the bytes simply say "import <code>builtins.print</code> and call it with this string". An attacker writes bytes that name a more dangerous function instead. This example is deliberately harmless.`,
+          caption: `The receiving process doesn't need the <code>Innocent</code> class at all. The bytes simply say "import <code>builtins.print</code> and call it with this string". An attacker writes bytes that name a more dangerous function instead. This example is deliberately harmless.`,
         },
         {
           type: "text",
           html: `<h3>Four problems, from annoying to dangerous</h3>
-<p><strong>1. Language lock-in.</strong> The encoding is tied to one language, often to one library version. A Go service can't read a pickled Python object, and data that lives for years commits every future reader to that language. Integrating with another team's stack, or another company's, turns into a rewrite.</p>
-<p><strong>2. Versioning as an afterthought.</strong> These formats were designed to make encoding easy, not evolution. Java writes a <code>serialVersionUID</code> into the stream; if a class doesn't declare one, the JVM derives it from the class's structure, so an innocent edit like adding a field changes it, and old data then fails with <code>InvalidClassException</code>. Streams also record fully qualified class names, so renaming or moving a class (in Python, moving it to another module) strands every object stored under the old name.</p>
-<p><strong>3. Efficiency.</strong> Java's built-in serialization is notorious for slow encoding and bloated output, partly because each stream carries class descriptors (class names, field names and types) alongside the data.</p>
-<p><strong>4. Security.</strong> To restore objects, the decoder instantiates the classes the stream names and runs their deserialization hooks: in Java, <code>readObject()</code> and <code>readResolve()</code>, and indirectly methods such as <code>hashCode()</code> when a <code>HashMap</code> rebuilds its table; in Python, whatever callable <code>__reduce__</code> named. The attacker doesn't need a bug in your code. They only need ordinary classes on your classpath whose hooks call methods on fields the attacker filled in. Each such class is a <strong>gadget</strong>; wired together by attacker-chosen data, they form a <strong>gadget chain</strong> that ends in something like <code>Runtime.exec()</code>. Every link is legitimate library code.</p>
+<p><strong>1. Language lock-in.</strong> The encoding is tied to one language, and often to one library version. A Go service can't read a pickled Python object. Data that lives for years commits every future reader to that language. Integrating with another team's stack, or another company's, turns into a rewrite.</p>
+<p><strong>2. Versioning as an afterthought.</strong> These formats were designed to make encoding easy, not to make evolution easy. Java writes a <code>serialVersionUID</code> into the stream. If a class doesn't declare one, the JVM derives it from the class's structure. So an innocent edit like adding a field changes it, and old data then fails with <code>InvalidClassException</code>. Streams also record fully qualified class names. Renaming or moving a class strands every object stored under the old name. In Python, moving a class to another module does the same.</p>
+<p><strong>3. Efficiency.</strong> Java's built-in serialization is notorious for slow encoding and bloated output. One reason is that each stream carries class descriptors alongside the data: class names, field names and types.</p>
+<p><strong>4. Security.</strong> To restore objects, the decoder instantiates the classes the stream names and runs their deserialization hooks. In Java, those hooks are <code>readObject()</code> and <code>readResolve()</code>. Methods such as <code>hashCode()</code> also run indirectly when a <code>HashMap</code> rebuilds its table. In Python, the decoder calls whatever callable <code>__reduce__</code> named.</p>
+<p>The attacker doesn't need a bug in your code. They only need ordinary classes on your classpath whose hooks call methods on fields the attacker filled in. Each such class is a <strong>gadget</strong>. Wired together by attacker-chosen data, gadgets form a <strong>gadget chain</strong> that ends in something like <code>Runtime.exec()</code>. Every link is legitimate library code.</p>
 <p>That's why checking the type after decoding (<code>instanceof OrderRequest</code>, <code>isinstance</code>) doesn't help. The damage happens <em>inside</em> <code>readObject()</code>, before your code ever sees the result.</p>`,
         },
         {
@@ -351,8 +356,8 @@ print(obj)                 # None, i.e. whatever print() returned`,
 <p>The book's verdict is blunt: keep built-in serialization to short-lived data, if you use it at all. If legacy code forces it on you, contain it:</p>
 <ul>
 <li><strong>Never decode untrusted input</strong>, which includes anything a user could have touched: cookies, request bodies, cache entries, uploaded files.</li>
-<li><strong>Allow-list classes.</strong> Java's serialization filters (JEP 290, in JDK 9 and backported to JDK 8 updates; context-specific filters in JEP 415, JDK 17) reject any class that isn't on your list <em>before</em> it is instantiated. Python's documentation shows how to restrict the globals an <code>Unpickler</code> may load.</li>
-<li><strong>Authenticate the bytes</strong> with a signature or MAC, so only your own services can produce a payload you will decode.</li>
+<li><strong>Allow-list classes.</strong> Java's serialization filters reject any class that isn't on your list <em>before</em> it is instantiated. They arrived as JEP 290 in JDK 9 and were backported to JDK 8 updates. Context-specific filters came later in JEP 415 (JDK 17). Python's documentation shows how to restrict the globals an <code>Unpickler</code> may load.</li>
+<li><strong>Authenticate the bytes</strong> with a signature or a message authentication code (MAC), so only your own services can produce a payload you will decode.</li>
 </ul>
 <p>The real fix is to migrate to a format that encodes data, not behavior: JSON, Protocol Buffers, Avro. Those are the subject of the rest of this chapter.</p>`,
         },
@@ -363,7 +368,7 @@ print(obj)                 # None, i.e. whatever print() returned`,
               org: "Frohoff &amp; Lawrence",
               year: "2015",
               tag: "gadget chains",
-              html: `Their AppSecCali talk "Marshalling Pickles" (January 2015) and the <strong>ysoserial</strong> tool showed that deserializing untrusted Java data leads to remote code execution, using gadget chains assembled from common libraries such as Apache Commons Collections.`,
+              html: `Their AppSecCali talk "Marshalling Pickles" (January 2015) and the <strong>ysoserial</strong> tool showed that deserializing untrusted Java data leads to remote code execution. The attack uses gadget chains assembled from common libraries such as Apache Commons Collections.`,
             },
             {
               org: "FoxGlove Security",
@@ -375,7 +380,7 @@ print(obj)                 # None, i.e. whatever print() returned`,
               org: "Ruby on Rails",
               year: "2013",
               tag: "CVE-2013-0156",
-              html: `Rails' XML parameter parsing could be made to decode embedded YAML and Symbol types, which gave remote code execution against default Rails applications and sent the whole ecosystem scrambling to patch.`,
+              html: `Rails' XML parameter parsing could be made to decode embedded YAML and Symbol types. That gave attackers remote code execution against default Rails applications, and the whole ecosystem scrambled to patch.`,
             },
             {
               org: "Python documentation",
@@ -392,7 +397,7 @@ print(obj)                 # None, i.e. whatever print() returned`,
         {
           type: "callout",
           tone: "modern",
-          html: `<p>The same problem came back with machine learning. PyTorch checkpoints written by <code>torch.save</code> are pickle-based, so loading a model downloaded from the internet could run code chosen by whoever published it. Hugging Face created <strong>safetensors</strong> (2022), a data-only format that stores tensor shapes, types and raw bytes and nothing executable, and PyTorch 2.6 (2025) changed <code>torch.load</code> to default to <code>weights_only=True</code>, which refuses to rebuild arbitrary objects.</p>`,
+          html: `<p>The same problem came back with machine learning. PyTorch checkpoints written by <code>torch.save</code> are pickle-based, so loading a model downloaded from the internet could run code chosen by whoever published it. Hugging Face created <strong>safetensors</strong> (2022), a data-only format that stores tensor shapes, types and raw bytes and nothing executable. PyTorch 2.6 (2025) changed <code>torch.load</code> to default to <code>weights_only=True</code>, which refuses to rebuild arbitrary objects.</p>`,
         },
         {
           type: "tradeoffs",
@@ -419,7 +424,7 @@ print(obj)                 # None, i.e. whatever print() returned`,
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"<em>Why not just use Java serialization or pickle between our services?</em>" A strong answer leads with security: decoding instantiates whatever classes the bytes name and runs their hooks, so whoever controls the bytes can chain ordinary library classes into code execution, before any type check runs. Then lock-in (one language, often one library version) and brittle versioning (<code>serialVersionUID</code>, renamed classes). The fix is a data-only, language-neutral format; for legacy code, allow-list filters such as JEP 290 and authenticated payloads. Weak answers stop at "it's slow" or "we validate the object afterwards".</p>`,
+          html: `<p>"<em>Why not just use Java serialization or pickle between our services?</em>" Interviewers want you to lead with security. Here's how a good answer runs. Decoding instantiates whatever classes the bytes name and runs their hooks. So whoever controls the bytes can chain ordinary library classes into code execution, before any type check runs. Next, mention lock-in: one language, often one library version. Then mention brittle versioning, such as <code>serialVersionUID</code> and renamed classes. The fix is a data-only, language-neutral format. For legacy code, use allow-list filters such as JEP 290 and authenticated payloads. Weak answers stop at "it's slow" or "we validate the object afterwards".</p>`,
         },
         {
           type: "quiz",
@@ -431,7 +436,7 @@ print(obj)                 # None, i.e. whatever print() returned`,
             "ObjectInputStream has a buffer overflow in its length fields",
           ],
           answer: 0,
-          explain: `The dangerous work happens inside <code>readObject()</code>: the stream names classes, the JVM instantiates them and runs their hooks, and gadget chains in ordinary libraries turn that into command execution. Option C is the tempting one, but no disguise is needed: by the time the type check runs, the payload has already executed. Encryption (B) protects confidentiality, not what the decoder does with the bytes it receives, and the attack needs no memory-safety bug (D).`,
+          explain: `The dangerous work happens inside <code>readObject()</code>. The stream names classes, the JVM instantiates them and runs their hooks, and gadget chains in ordinary libraries turn that into command execution. Option C is the tempting one, but no disguise is needed: by the time the type check runs, the payload has already executed. Option B is wrong: encryption protects confidentiality, not what the decoder does with the bytes it receives. Option D is wrong too, because the attack needs no memory-safety bug.`,
         },
       ],
     },
@@ -442,10 +447,11 @@ print(obj)                 # None, i.e. whatever print() returned`,
       kicker: "Formats",
       concepts: ["json-xml-csv", "binary-json-variants"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>JSON, XML and CSV can be read by every language and every person, but they say little about what a value means. A big number can silently change on the way through, so send big IDs as strings.</p>` },
         {
           type: "problem",
-          html: `<p>To escape language lock-in, teams standardize on text formats that every language can parse and every human can read: JSON, XML, CSV. But these formats are vague about what the text <em>means</em>. XML and CSV can't tell the number <code>1337</code> from the string <code>"1337"</code> without an external schema. JSON separates strings from numbers, but it has a single number type, which JavaScript (and many other parsers) decodes as a 64-bit floating-point double, so integers above 2<sup>53</sup> silently change value.</p>
-<p>Raw bytes have to travel as text, usually Base64, inflated by a third. And schemas are optional and usually skipped, so every consumer hard-codes its own guess about what each field holds.</p>`,
+          html: `<p>To escape language lock-in, teams standardize on text formats that every language can parse and every human can read: JSON, XML and CSV. But these formats are vague about what the text <em>means</em>. XML and CSV can't tell the number <code>1337</code> from the string <code>"1337"</code> without an external schema. JSON separates strings from numbers, but it has a single number type. JavaScript, and many other parsers, decode it as a 64-bit floating-point double. So integers above 2<sup>53</sup> silently change value.</p>
+<p>Raw bytes have to travel as text, usually Base64, which inflates them by a third. And schemas are optional and usually skipped, so every consumer hard-codes its own guess about what each field holds.</p>`,
         },
         {
           type: "idea",
@@ -454,10 +460,10 @@ print(obj)                 # None, i.e. whatever print() returned`,
         {
           type: "text",
           html: `<h3>Why text won</h3>
-<p>JSON is built into every web browser and is simple enough to describe on an index card: objects, arrays, strings, numbers, booleans and null. XML is verbose and more complicated than it needs to be, but it was entrenched first, in SOAP services, office documents and enterprise integration. CSV is the lowest common denominator that every spreadsheet and database can import. All three are human-readable, so you can debug with <code>curl</code> and a text editor, and every language has parsers for them. In a lot of places those properties matter more than efficiency.</p>
+<p>JSON is built into every web browser and is simple enough to describe on an index card: objects, arrays, strings, numbers, booleans and null. XML is verbose and more complicated than it needs to be, but it got entrenched first, in SOAP services, office documents and enterprise integration. CSV is the lowest common denominator that every spreadsheet and database can import. All three are human-readable, so you can debug with <code>curl</code> and a text editor. Every language has parsers for them. In a lot of places those properties matter more than efficiency.</p>
 <h3>What does this number mean?</h3>
-<p>In XML and CSV, <code>1337</code> is just a run of digits; whether it's a number, a zip code or an ID depends on a schema that may not exist. JSON does better and distinguishes strings from numbers, but it has only one number type: no split between integers and floating point, and no specified precision. RFC 8259 leaves precision to implementations and warns that you can only count on interoperability within what IEEE 754 doubles can represent.</p>
-<p>That becomes a bug as soon as a number is bigger than a double can hold exactly. A double has a 53-bit significand, so every integer up to 2<sup>53</sup> = 9,007,199,254,740,992 has its own exact representation; JavaScript names the largest safe one <code>Number.MAX_SAFE_INTEGER</code> (2<sup>53</sup> − 1). Above that, the spacing between neighboring doubles doubles at every power of two: 2 just above 2<sup>53</sup>, and 128 around 10<sup>18</sup>, where 19-digit IDs live. An integer that falls between two doubles rounds to the nearest one, silently:</p>`,
+<p>In XML and CSV, <code>1337</code> is just a run of digits. Whether it's a number, a zip code or an ID depends on a schema that may not exist. JSON does better and distinguishes strings from numbers, but it has only one number type. There's no split between integers and floating point, and no specified precision. RFC 8259 leaves precision to implementations. It warns that you can only count on interoperability within what IEEE 754 doubles can represent.</p>
+<p>That becomes a bug as soon as a number is bigger than a double can hold exactly. A double has a 53-bit significand, which is the part that holds the digits. So every integer up to 2<sup>53</sup> = 9,007,199,254,740,992 has its own exact representation. JavaScript calls the largest safe one <code>Number.MAX_SAFE_INTEGER</code> (2<sup>53</sup> − 1). Above that, the gap between neighboring doubles doubles at every power of two. It is 2 just above 2<sup>53</sup>, and 128 around 10<sup>18</sup>, where 19-digit IDs live. An integer that falls between two doubles rounds to the nearest one, silently:</p>`,
         },
         {
           type: "code",
@@ -476,16 +482,16 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
           type: "viz",
           id: "ch4/json-numbers",
           title: "JSON numbers vs 64-bit IDs",
-          caption: `Try the presets, then pick "Largest safe: 2⁵³ − 1" and press +1 twice. Drag the ID-size slider toward 63 bits, and switch "Also send id_str" off and on again. Notice that past 2⁵³ two different IDs decode to the same double, that the tweet-style ID comes back with wrong trailing digits even though it is stored exactly, and that only the string copy survives every case.`,
+          caption: `Try the presets, then pick "Largest safe: 2⁵³ − 1" and press +1 twice. Drag the ID-size slider toward 63 bits, and switch "Also send id_str" off and on again. Notice three things. Past 2⁵³, two different IDs decode to the same double. The tweet-style ID comes back with wrong trailing digits even though it is stored exactly. Only the string copy survives every case.`,
         },
         {
           type: "text",
-          html: `<p>No exception, no warning: the JSON is valid, the parser followed the spec, and the result is the closest double available. That's what makes the bug so expensive to find. The fix used in practice is to <strong>send 64-bit IDs as strings</strong> and treat them as opaque text in clients. If you need arithmetic on big integers, use a parser that produces <code>BigInt</code>: JavaScript has had BigInt since ES2020, but <code>JSON.parse</code> by itself never produces one.</p>
+          html: `<p>There's no exception and no warning. The JSON is valid, the parser followed the spec, and the result is the closest double available. That's what makes the bug so expensive to find. The fix used in practice is to <strong>send 64-bit IDs as strings</strong> and treat them as opaque text in clients. If you need arithmetic on big integers, use a parser that produces <code>BigInt</code>. JavaScript has had BigInt since ES2020, but <code>JSON.parse</code> by itself never produces one.</p>
 <h3>Bytes, schemas and CSV</h3>
-<p><strong>Binary data.</strong> JSON and XML carry Unicode text, not raw bytes. To ship a thumbnail or a cryptographic signature, you encode it as <strong>Base64</strong>, which maps every 3 bytes to 4 ASCII characters: a third bigger, extra CPU on both ends, and the schema or the docs must say which strings are Base64 rather than text.</p>
-<p><strong>Optional schemas.</strong> XML Schema and JSON Schema are powerful, and also complicated to learn and implement, so many JSON users skip them. The meaning of each field (number or numeric string? seconds or milliseconds? a date? Base64?) then lives in every consumer's code, and each consumer can guess differently.</p>
-<p><strong>CSV</strong> has no schema at all. The application decides what each column means, and adding a column means updating every reader by hand. Escaping commas, quotes and newlines inside values is specified (RFC 4180), but not every tool follows it, so one stray comma in an address can shift every column after it. Spreadsheets that guess types make it worse, as the gene-name story below shows.</p>
-<p>Despite all this, text formats are good enough for many purposes, above all <strong>data interchange between organizations</strong>, where the hard part is getting everyone to agree on any format at all.</p>`,
+<p><strong>Binary data.</strong> JSON and XML carry Unicode text, not raw bytes. To ship a thumbnail or a cryptographic signature, you encode it as <strong>Base64</strong>, which maps every 3 bytes to 4 ASCII characters. That makes the data a third bigger and costs extra CPU on both ends. The schema or the docs must also say which strings are Base64 rather than text.</p>
+<p><strong>Optional schemas.</strong> XML Schema and JSON Schema can describe a lot, but they're complicated to learn and implement, so many JSON users skip them. Then the meaning of each field lives in every consumer's code. Is it a number or a numeric string? Seconds or milliseconds? A date? Base64? Each consumer can guess differently.</p>
+<p><strong>CSV</strong> has no schema at all. The application decides what each column means, and adding a column means updating every reader by hand. RFC 4180 specifies how to escape commas, quotes and newlines inside values, but not every tool follows it. So one stray comma in an address can shift every column after it. Spreadsheets that guess types make it worse, as the gene-name story below shows.</p>
+<p>Despite all this, text formats are good enough for many purposes. That's especially true of <strong>data interchange between organizations</strong>, where the hard part is getting everyone to agree on any format at all.</p>`,
         },
         {
           type: "diagram",
@@ -530,7 +536,7 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
   <text x="297" y="136" font-size="13" font-weight="700" text-anchor="middle">u</text>
   <text x="297" y="153" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">46</text>
 </svg>`,
-          caption: `Base64 cuts the 24 bits of "Man" into four 6-bit groups and maps each value (0 to 63) to a printable character, giving "TWFu". Every character carries only 6 bits of data, so the text is 4/3 the size of the bytes, before any line breaks.`,
+          caption: `Base64 cuts the 24 bits of "Man" into four 6-bit groups. It maps each value (0 to 63) to a printable character, giving "TWFu". Every character carries only 6 bits of data, so the text is 4/3 the size of the bytes, before any line breaks.`,
         },
         {
           type: "realworld",
@@ -538,7 +544,7 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
             {
               org: "Twitter API",
               tag: "id_str",
-              html: `Tweet and user IDs are 64-bit Snowflake IDs well above 2<sup>53</sup>, so the v1.1 API returned every ID twice: as a JSON number <code>id</code> and as a decimal string <code>id_str</code>. JavaScript developers were told to use the string.`,
+              html: `Tweet and user IDs are 64-bit Snowflake IDs, well above 2<sup>53</sup>. So the v1.1 API returned every ID twice: as a JSON number <code>id</code> and as a decimal string <code>id_str</code>. JavaScript developers were told to use the string.`,
             },
             {
               org: "Discord API",
@@ -554,22 +560,22 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
             {
               org: "MongoDB",
               tag: "BSON",
-              html: `Stores documents as BSON, a binary JSON with extra types (ObjectId, Date, Decimal128, int32 and int64, binary data). A single BSON document is limited to 16 MB.`,
+              html: `Stores documents as BSON, a binary JSON with extra types: ObjectId, Date, Decimal128, int32 and int64, and binary data. A single BSON document is limited to 16 MB.`,
             },
             {
               org: "PostgreSQL",
               year: "2014",
               tag: "jsonb",
-              html: `The <code>jsonb</code> type (9.4) stores JSON in a decomposed binary form: slower to write than the text-preserving <code>json</code> type, but much faster to query, and indexable.`,
+              html: `The <code>jsonb</code> type (9.4) stores JSON in a decomposed binary form. It is slower to write than the text-preserving <code>json</code> type, but much faster to query, and it can be indexed.`,
             },
           ],
         },
         {
           type: "text",
           html: `<h3>Binary JSON: smaller, but not by much</h3>
-<p>Because JSON is everywhere but bulky, a crop of binary encodings kept its data model: MessagePack, BSON, BJSON, UBJSON, BISON and Smile for JSON; WBXML and Fast Infoset for XML. Some extend the type system. MessagePack distinguishes integers from floats and has a binary type. BSON, MongoDB's format, adds dates, int64, Decimal128 and ObjectId, plus length prefixes so a reader can skip a field without parsing it.</p>
-<p>None of them has a schema, though, so every record still spells out every field name. Take the record used throughout this chapter, <code>{"userName":"Martin","favoriteNumber":1337,"interests":["daydreaming","hacking"]}</code>. As JSON without whitespace it is <strong>81 bytes</strong>, 31 of which are the three field names. MessagePack gets it to <strong>66 bytes</strong> by swapping quotes and punctuation for compact type-and-length prefixes and writing 1337 in three bytes, but all 31 bytes of names remain. That's a saving of under a fifth, paid for with human readability. BSON isn't necessarily smaller than JSON at all: it adds length fields and stores array positions <code>"0"</code>, <code>"1"</code>, … as keys.</p>
-<p>Size isn't everything, either. General-purpose compression such as gzip squeezes out much of the repetition in field names, which narrows the gap with every binary format, so CPU spent parsing and fidelity of types are often better reasons to switch. To drop the field names entirely, both sides need to agree on a schema, which is the next section.</p>`,
+<p>JSON is everywhere but bulky, so a crop of binary encodings kept its data model. MessagePack, BSON, BJSON, UBJSON, BISON and Smile do this for JSON. WBXML and Fast Infoset do it for XML. Some extend the type system. MessagePack distinguishes integers from floats and has a binary type. BSON, MongoDB's format, adds dates, int64, Decimal128 and ObjectId. It also adds length prefixes, so a reader can skip a field without parsing it.</p>
+<p>None of them has a schema, though, so every record still spells out every field name. Take the record used throughout this chapter, <code>{"userName":"Martin","favoriteNumber":1337,"interests":["daydreaming","hacking"]}</code>. As JSON without whitespace it is <strong>81 bytes</strong>, and 31 of those are the three field names. MessagePack gets it down to <strong>66 bytes</strong>. It swaps quotes and punctuation for compact type-and-length prefixes, and it writes 1337 in three bytes. But all 31 bytes of names remain. That's a saving of under a fifth, paid for with human readability. BSON isn't necessarily smaller than JSON at all. It adds length fields and stores array positions <code>"0"</code>, <code>"1"</code>, … as keys.</p>
+<p>Size isn't everything, either. General-purpose compression such as gzip squeezes out much of the repetition in field names. That narrows the gap with every binary format. So CPU spent parsing and fidelity of types are often better reasons to switch. To drop the field names entirely, both sides need to agree on a schema, which is the next section.</p>`,
         },
         {
           type: "compare",
@@ -596,13 +602,14 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
           html: `<ul>
 <li><strong>Send 64-bit IDs as strings</strong>, even if every client you have today uses a language with real 64-bit integers.</li>
 <li><strong>Document units and number types</strong> for every numeric field: seconds or milliseconds, integer or decimal. Send money as a decimal string or as integer minor units (cents), never as a float.</li>
-<li><strong>Treat string enums as a contract.</strong> A field like <code>"status": "pending"</code> whose set of values grows over time is a compatibility promise in disguise. Strict decoders (Swift's <code>Codable</code> enums, Jackson's default enum handling) throw on a value they don't know. Decide on purpose whether clients map unknown values to an explicit "unknown" case or reject them loudly. The <a href="#/ch4/learn/dataflow-services">section on services</a> lets you break a client exactly this way.</li>
+<li><strong>Treat string enums as a contract.</strong> A field like <code>"status": "pending"</code> whose set of values grows over time is a compatibility promise in disguise. Strict decoders, such as Swift's <code>Codable</code> enums and Jackson's default enum handling, throw on a value they don't know. Decide on purpose whether clients map unknown values to an explicit "unknown" case or reject them loudly. The <a href="#/ch4/learn/dataflow-services">section on services</a> lets you break a client exactly this way.</li>
 </ul>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Two questions come up. "<em>Why might a 64-bit ID break in a browser?</em>" A strong answer: JavaScript's <code>JSON.parse</code> turns JSON numbers into IEEE 754 doubles, which are exact only up to 2<sup>53</sup>, so bigger IDs round silently; send them as strings, as Twitter's <code>id_str</code> and Discord's snowflakes do. "<em>JSON or a binary format for internal APIs?</em>" A strong answer keeps JSON at the edges (browsers, partners, debugging) and uses a schema-driven binary format inside, justified as much by types and enforced schemas as by bytes, and notes that gzip narrows the size gap.</p>`,
+          html: `<p>Two questions come up here. First: "<em>Why might a 64-bit ID break in a browser?</em>" A good answer goes like this. JavaScript's <code>JSON.parse</code> turns JSON numbers into IEEE 754 doubles. Doubles are exact only up to 2<sup>53</sup>, so bigger IDs round silently. The fix is to send them as strings, as Twitter's <code>id_str</code> and Discord's snowflakes do.</p>
+<p>Second: "<em>JSON or a binary format for internal APIs?</em>" A good answer keeps JSON at the edges: browsers, partners and debugging. Inside, it uses a schema-driven binary format. The case for that rests as much on types and enforced schemas as on bytes saved. A good answer also notes that gzip narrows the size gap.</p>`,
         },
         {
           type: "quiz",
@@ -614,7 +621,7 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
             "JSON.parse automatically returns a BigInt for integers above 2^53",
           ],
           answer: 1,
-          explain: `JavaScript numbers are IEEE 754 doubles; above 2<sup>53</sup> not every integer exists as a double, so 9007199254740993 silently rounds to its neighbor 9007199254740992. Option A is the tempting one, but nothing throws: rounding is the defined behavior, which is what makes the bug silent. The JSON specification leaves precision to implementations rather than requiring it (C), and <code>JSON.parse</code> never produces a BigInt on its own (D). That's why APIs like Twitter's also send IDs as strings.`,
+          explain: `JavaScript numbers are IEEE 754 doubles. Above 2<sup>53</sup>, not every integer exists as a double, so 9007199254740993 silently rounds to its neighbor 9007199254740992. Option A is the tempting one, but nothing throws. Rounding is the defined behavior, and that is what makes the bug silent. The JSON specification leaves precision to implementations rather than requiring it (C). And <code>JSON.parse</code> never produces a BigInt on its own (D). That's why APIs like Twitter's also send IDs as strings.`,
         },
       ],
     },
@@ -625,10 +632,11 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
       kicker: "Binary formats",
       concepts: ["thrift-protocol-buffers", "interface-definition-language", "varint-zigzag", "field-tags"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Text formats repeat every field name in every record, and every team hand-writes its own parsing code. If both sides share a schema, the bytes can say "field 1" instead of "userName", and a tool can write the parsing code for you.</p>` },
         {
           type: "problem",
-          html: `<p>At Google or Facebook scale, JSON's costs compound. Every record repeats every field name, numbers are spelled out in decimal, and every team hand-writes parsing code in every language it uses. Google's protobuf documentation describes where that leads: before Protocol Buffers, requests to its index servers were marshalled by hand, the code supported several versions of the protocol at once, and it filled up with branches like <code>if (version == 3)</code>.</p>
-<p>Binary JSON doesn't fix this, because without a schema it still carries every field name. The way out is to agree on a schema up front, so that the bytes can say "field 1" instead of "userName", and to let a compiler generate the encoding and decoding code.</p>`,
+          html: `<p>At Google or Facebook scale, JSON's costs compound. Every record repeats every field name, and numbers are spelled out in decimal. Every team hand-writes parsing code in every language it uses. Google's protobuf documentation describes where that leads. Before Protocol Buffers, requests to its index servers were marshalled by hand. The code supported several versions of the protocol at once, and it filled up with branches like <code>if (version == 3)</code>.</p>
+<p>Binary JSON doesn't fix this, because without a schema it still carries every field name. The way out is to agree on a schema up front. Then the bytes can say "field 1" instead of "userName", and a compiler can generate the encoding and decoding code.</p>`,
         },
         {
           type: "idea",
@@ -637,7 +645,7 @@ typeof JSON.parse("12345678901234567890")     // "number", never "bigint"`,
         {
           type: "text",
           html: `<h3>A schema, a compiler, generated classes</h3>
-<p>Apache Thrift was developed at Facebook (open-sourced in 2007, later an Apache project); Protocol Buffers came from Google (open-sourced in 2008). Both start from a schema written in an <strong>interface definition language</strong> (IDL): a small, language-neutral file that lists each record's fields, each with a type and a number. A code generator turns the schema into classes for Java, C++, Go, Python and many other languages, complete with methods to encode and decode. Here is the chapter's example record in both:</p>`,
+<p>Apache Thrift was developed at Facebook. It was open-sourced in 2007 and later became an Apache project. Protocol Buffers came from Google and were open-sourced in 2008. Both start from a schema written in an <strong>interface definition language</strong> (IDL). That's a small, language-neutral file that lists each record's fields, each with a type and a number. A code generator turns the schema into classes for Java, C++, Go, Python and many other languages, complete with methods to encode and decode. Here is the chapter's example record in both:</p>`,
         },
         {
           type: "code",
@@ -662,15 +670,15 @@ message Person {
           type: "text",
           html: `<h3>Where the bytes go</h3>
 <p>Thrift has two main binary encodings, which it calls protocols. In <strong>BinaryProtocol</strong>, each field starts with a 1-byte type and a 2-byte field tag, followed by the value. Strings get a 4-byte length prefix, and the 64-bit integer takes a fixed 8 bytes, even though 1337 needs only 11 bits. No field name appears anywhere. The record is <strong>59 bytes</strong>.</p>
-<p><strong>CompactProtocol</strong> squeezes the same information harder. It writes each tag as the <em>difference</em> from the previous one, and when that delta is between 1 and 15 it shares a single byte with the type (<code>0x18</code> = delta 1, type 8 for strings; a bigger jump falls back to writing the tag separately). Lengths and integers become variable-length, and a list's size and element type share one byte. Result: <strong>34 bytes</strong>.</p>
-<p><strong>Protocol Buffers</strong> has a single binary encoding, very close to CompactProtocol. Each field starts with a varint <strong>key</strong> equal to <code>(field_number &lt;&lt; 3) | wire_type</code>. The wire type tells a parser how the value is laid out: 0 VARINT, 1 I64 (fixed 8 bytes), 2 LEN (a length, then that many bytes: strings, bytes, nested messages, packed lists), 5 I32 (fixed 4 bytes); 3 and 4 are deprecated group markers. So <code>0x0a</code> means field 1, wire type 2. The record is <strong>33 bytes</strong>.</p>
-<p>Below, the record is encoded six ways, one cell per byte. Pink cells spell field names, violet cells are the format's overhead (tags, type markers, lengths and counts), gray cells are structure (JSON's punctuation, end markers, Avro's union branch), and each field's value has its own color; the bars on top compare total sizes.</p>`,
+<p><strong>CompactProtocol</strong> squeezes the same information harder. It writes each tag as the <em>difference</em> from the previous one. When that delta is between 1 and 15, it shares a single byte with the type. For example, <code>0x18</code> means delta 1, type 8 (a string). A bigger jump falls back to writing the tag separately. Lengths and integers become variable-length, and a list's size and element type share one byte. The result is <strong>34 bytes</strong>.</p>
+<p><strong>Protocol Buffers</strong> has a single binary encoding, very close to CompactProtocol. Each field starts with a varint <strong>key</strong> equal to <code>(field_number &lt;&lt; 3) | wire_type</code>. A varint is a variable-length integer, explained below. The wire type tells a parser how the value is laid out. Type 0 is VARINT. Type 1 is I64, a fixed 8 bytes. Type 2 is LEN: a length, then that many bytes, used for strings, bytes, nested messages and packed lists. Type 5 is I32, a fixed 4 bytes. Types 3 and 4 are deprecated group markers. So <code>0x0a</code> means field 1, wire type 2, and the whole record is <strong>33 bytes</strong>.</p>
+<p>Below, the record is encoded six ways, one cell per byte. Pink cells spell field names. Violet cells are the format's overhead: tags, type markers, lengths and counts. Gray cells are structure: JSON's punctuation, end markers and Avro's union branch. Each field's value has its own color. The bars on top compare total sizes.</p>`,
         },
         {
           type: "viz",
           id: "ch4/encoding-bytes",
           title: "One record, six encodings",
-          caption: `Try each format and tap single bytes to see what they mean. Then set favoriteNumber to -1, then to absent, and drag the interests slider. Notice that the pink field-name bytes disappear as soon as there is a schema, that Protobuf spends 10 bytes on -1 where Thrift Compact and Avro spend one, and that an unset optional field costs nothing in Protobuf and Thrift but still one byte in Avro.`,
+          caption: `Try each format and tap single bytes to see what they mean. Then set favoriteNumber to -1, then to absent, and drag the interests slider. Notice three things. The pink field-name bytes disappear as soon as there is a schema. Protobuf spends 10 bytes on -1 where Thrift Compact and Avro spend one. An unset optional field costs nothing in Protobuf and Thrift but still one byte in Avro.`,
         },
         {
           type: "text",
@@ -723,21 +731,21 @@ message Person {
   <text x="95" y="242" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">bits 0–6</text>
   <text x="265" y="242" font-size="12" text-anchor="middle" style="fill: var(--viz-muted)">bits 7–10</text>
 </svg>`,
-          caption: `Top: one key byte carries both the field number and the wire type, so field 1 costs a single byte where JSON spent 11 on <code>"userName":</code>. Bottom: a varint stores 7 bits per byte, low bits first; the top bit (amber) says whether another byte follows.`,
+          caption: `Top: one key byte carries both the field number and the wire type, so field 1 costs a single byte where JSON spent 11 on <code>"userName":</code>. Bottom: a varint stores 7 bits per byte, low bits first. The top bit (amber) says whether another byte follows.`,
         },
         {
           type: "text",
           html: `<h3>Varints and zigzag</h3>
-<p>A <strong>varint</strong> spends 7 bits of each byte on the number and uses the top bit as a "more bytes follow" flag, least significant group first. Numbers from 0 to 127 take one byte, 1337 takes two (<code>b9 0a</code>), and a full 64-bit value takes up to ten. Most integers in real data are small, so this beats fixed widths easily.</p>
-<p>Negative numbers are the catch. In two's complement, −1 is all ones, which read as an unsigned varint is enormous, so Protobuf's plain <code>int32</code> and <code>int64</code> encode every negative value in <strong>10 bytes</strong>. <strong>Zigzag</strong> encoding fixes this by interleaving signs before the varint step (0→0, −1→1, 1→2, −2→3, …), so small magnitudes stay small whatever their sign. Thrift's CompactProtocol and Avro zigzag their integers; Protobuf does it only for fields declared <code>sint32</code> or <code>sint64</code>. In those encodings 1337 becomes 2674 and then <code>f2 14</code>.</p>
+<p>A <strong>varint</strong> spends 7 bits of each byte on the number and uses the top bit as a "more bytes follow" flag, least significant group first. Numbers from 0 to 127 take one byte. 1337 takes two (<code>b9 0a</code>). A full 64-bit value takes up to ten. Most integers in real data are small, so this beats fixed widths easily.</p>
+<p>Negative numbers are the catch. In two's complement, −1 is all ones. Read as an unsigned varint, that is enormous. So Protobuf's plain <code>int32</code> and <code>int64</code> encode every negative value in <strong>10 bytes</strong>. <strong>Zigzag</strong> encoding fixes this by interleaving signs before the varint step: 0→0, −1→1, 1→2, −2→3, and so on. Small magnitudes stay small whatever their sign. Thrift's CompactProtocol and Avro zigzag their integers. Protobuf does it only for fields declared <code>sint32</code> or <code>sint64</code>. In those encodings 1337 becomes 2674 and then <code>f2 14</code>.</p>
 <h3>Details that matter later</h3>
 <ul>
-<li><strong>Tag sizes.</strong> Field numbers 1 to 15 fit in a one-byte key, 16 to 2047 need two, so give 1 to 15 to the most frequent fields. Numbers go up to 2<sup>29</sup> − 1, except 19000 to 19999, which Protobuf reserves for its own implementation.</li>
-<li><strong><code>required</code> and <code>optional</code> don't change the encoding.</strong> The bytes are identical either way. <code>required</code> only makes the parser check at runtime that the field is present, which catches bugs and becomes a trap once the schema evolves (next section).</li>
-<li><strong>Lists.</strong> Protobuf has no list type: a <code>repeated</code> field is just the same tag appearing again, which is why key <code>1a</code> shows up once per interest. Repeated numeric fields can instead be <em>packed</em> into a single LEN value, the default in proto3. Thrift has a real <code>list</code> type with an element type and a count, which also allows nested lists.</li>
+<li><strong>Tag sizes.</strong> Field numbers 1 to 15 fit in a one-byte key and 16 to 2047 need two, so give 1 to 15 to the most frequent fields. Numbers go up to 2<sup>29</sup> − 1. The range 19000 to 19999 is the exception: Protobuf reserves it for its own implementation.</li>
+<li><strong><code>required</code> and <code>optional</code> don't change the encoding.</strong> The bytes are identical either way. <code>required</code> only makes the parser check at runtime that the field is present. That check catches bugs, but it becomes a trap once the schema evolves (next section).</li>
+<li><strong>Lists.</strong> Protobuf has no list type. A <code>repeated</code> field is just the same tag appearing again, which is why key <code>1a</code> shows up once per interest. Repeated numeric fields can instead be <em>packed</em> into a single LEN value, which is the default in proto3. Thrift has a real <code>list</code> type with an element type and a count, which also allows nested lists.</li>
 <li><strong>More protocols.</strong> Thrift also has a JSON protocol, and the book mentions an experimental DenseProtocol that only the C++ implementation supported.</li>
 </ul>
-<p>The costs are real. Without the schema the bytes are unreadable: <code>protoc --decode_raw</code> can list tags, wire types and values, but not names or meanings. You need a build step to run the code generator. And generated classes are a clear win in statically typed languages (type checking, autocompletion) but can feel heavy in dynamic ones, where a plain dictionary would have done.</p>`,
+<p>The costs are real. Without the schema the bytes are unreadable. <code>protoc --decode_raw</code> can list tags, wire types and values, but not names or meanings. You need a build step to run the code generator. And generated classes are a clear win in statically typed languages, thanks to type checking and autocompletion. In dynamic languages they can feel heavy, where a plain dictionary would have done.</p>`,
         },
         {
           type: "realworld",
@@ -763,14 +771,14 @@ message Person {
             {
               org: "Cap'n Proto and FlatBuffers",
               tag: "zero-copy",
-              html: `Formats with no separate decode step: readers access fields directly in the received buffer. Cap'n Proto (2013) is by Kenton Varda, previously the primary author of Protocol Buffers v2 at Google; Google's FlatBuffers (2014) is the file format of TensorFlow Lite models.`,
+              html: `Formats with no separate decode step: readers access fields directly in the received buffer. Cap'n Proto (2013) is by Kenton Varda, who was previously the primary author of Protocol Buffers v2 at Google. Google's FlatBuffers (2014) is the file format of TensorFlow Lite models.`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Since the book: <strong>proto3</strong> (2016) simplified the language, with no <code>required</code>, no custom default values, and plain scalar fields that don't record whether they were set (the next section explains why that matters and how Protobuf Editions now replace the proto2/proto3 split). <strong>gRPC</strong> made Protobuf the default encoding for service-to-service calls far beyond Google. And for latency-critical code, the zero-copy formats above skip decoding altogether, usually at the cost of bigger messages, because their fields are fixed-width and aligned.</p>`,
+          html: `<p>Since the book: <strong>proto3</strong> (2016) simplified the language. It has no <code>required</code>, no custom default values, and plain scalar fields that don't record whether they were set. The next section explains why that matters, and how Protobuf Editions now replace the proto2/proto3 split. <strong>gRPC</strong> made Protobuf the default encoding for service-to-service calls far beyond Google. And for latency-critical code, the zero-copy formats above skip decoding altogether. The cost is usually bigger messages, because their fields are fixed-width and aligned.</p>`,
         },
         {
           type: "tradeoffs",
@@ -793,7 +801,7 @@ message Person {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"<em>Why is Protobuf so much smaller than JSON, and what do you give up?</em>" A strong answer walks through one field: a one-byte key holding the field number and wire type replaces the quoted name, varints shrink small integers, and length prefixes replace quotes and escaping, so the example record drops from 81 bytes to 33. Bonus details: <code>required</code> and <code>optional</code> don't change the bytes, unset fields cost nothing, and negative numbers want <code>sint64</code> (zigzag). Then the costs: bytes unreadable without the schema, a code-generation step, and tag numbers that become a permanent contract.</p>`,
+          html: `<p>"<em>Why is Protobuf so much smaller than JSON, and what do you give up?</em>" A good answer walks through one field. A one-byte key holding the field number and wire type replaces the quoted name. Varints shrink small integers. Length prefixes replace quotes and escaping. So the example record drops from 81 bytes to 33. For bonus points, add that <code>required</code> and <code>optional</code> don't change the bytes, that unset fields cost nothing, and that negative numbers want <code>sint64</code> (zigzag). Then give the costs. The bytes are unreadable without the schema, you need a code-generation step, and tag numbers become a permanent contract.</p>`,
         },
         {
           type: "quiz",
@@ -805,7 +813,7 @@ message Person {
             "11 bytes: one key byte plus a 10-byte varint",
           ],
           answer: 3,
-          explain: `<code>int64</code> encodes the two's-complement value as a plain varint, so −1 looks like an enormous unsigned number and needs 10 varint bytes, plus 1 key byte. Option A is the tempting one: it is what you'd get by declaring the field <code>sint64</code>, where zigzag maps −1 to 1, and it's what Thrift's CompactProtocol and Avro do by default. Option C is what an <code>sfixed64</code> field would take; a varint field never uses a fixed width.`,
+          explain: `<code>int64</code> encodes the two's-complement value as a plain varint. So −1 looks like an enormous unsigned number and needs 10 varint bytes, plus 1 key byte. Option A is the tempting one. It is what you'd get by declaring the field <code>sint64</code>, where zigzag maps −1 to 1. It's also what Thrift's CompactProtocol and Avro do by default. Option C is what an <code>sfixed64</code> field would take. A varint field never uses a fixed width.`,
         },
       ],
     },
@@ -816,43 +824,44 @@ message Person {
       kicker: "Schema evolution",
       concepts: ["field-tags", "backward-compatibility", "forward-compatibility"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Protobuf's bytes label each field with a number, not a name, so those numbers are all that old and new code have in common. Never change or reuse a field's number, and add new fields only as optional ones.</p>` },
         {
           type: "problem",
-          html: `<p>Schemas change: you add a field for a new feature, retire an old one, widen a type. With tag-based formats the bytes hold only tag numbers, wire types and values, so two questions decide everything. What does v1 code do with a tag it has never seen? And what does v2 code do when a tag it expects is missing?</p>
-<p>Get the rules wrong and you get the hardest failures to notice: new code rejecting old records, old code silently truncating numbers, or, if someone recycles a tag number, old data quietly read as a different field.</p>`,
+          html: `<p>Schemas change. You add a field for a new feature, retire an old one, or widen a type. With tag-based formats the bytes hold only tag numbers, wire types and values, so two questions decide everything. What does v1 code do with a tag it has never seen? And what does v2 code do when a tag it expects is missing?</p>
+<p>Get the rules wrong and you get the hardest failures to notice. New code can reject old records. Old code can silently truncate numbers. And if someone recycles a tag number, old data is quietly read as a different field.</p>`,
         },
         {
           type: "idea",
-          html: `<p>A field's <strong>tag number is its identity</strong>. Names can change freely, new tags can be added if they are optional, deleted tags must never be reused, and the <strong>wire type</strong> tells old code how many bytes to skip.</p>`,
+          html: `<p>A field's <strong>tag number is its identity</strong>. Names can change freely. New tags can be added if they are optional. Deleted tags must never be reused. And the <strong>wire type</strong> tells old code how many bytes to skip.</p>`,
         },
         {
           type: "text",
           html: `<h3>Forward: old code skips what it doesn't know</h3>
-<p>Say v2 adds <code>optional string photo_url = 4;</code>. A v1 parser reading v2's bytes meets the key <code>0x22</code>: field 4, wire type 2. It has no field 4, but the wire type alone says how long the value is: for VARINT it reads until a byte has its top bit clear, for LEN it reads the length and jumps that far, for I64 and I32 it skips 8 or 4 bytes. Then it carries on with the next key.</p>
-<p>Modern Protobuf libraries also keep the skipped bytes as <strong>unknown fields</strong> on the decoded message and write them back out when it is re-encoded. That would have saved Maya's photo in the opening story, provided v1 re-encodes the decoded message itself rather than copying its fields into a hand-written class.</p>
+<p>Say v2 adds <code>optional string photo_url = 4;</code>. A v1 parser reading v2's bytes meets the key <code>0x22</code>: field 4, wire type 2. It has no field 4, but the wire type alone says how long the value is. For VARINT, it reads until a byte has its top bit clear. For LEN, it reads the length and jumps that far. For I64 and I32, it skips 8 or 4 bytes. Then it carries on with the next key.</p>
+<p>Modern Protobuf libraries also keep the skipped bytes as <strong>unknown fields</strong> on the decoded message, and write them back out when it is re-encoded. That would have saved Maya's photo in the opening story. It only works if v1 re-encodes the decoded message itself, rather than copying its fields into a hand-written class.</p>
 <h3>Backward: new code fills in defaults</h3>
-<p>In the other direction, v2 reads a record written by v1, finds no tag 4, and leaves <code>photo_url</code> at its default. That only works if a missing value is allowed, so <strong>every field added after the first deployment must be optional or have a default</strong>. A new <code>required</code> field makes v2 reject every older record, since none of them can contain it.</p>
+<p>In the other direction, v2 reads a record written by v1 and finds no tag 4. It leaves <code>photo_url</code> at its default. That only works if a missing value is allowed, so <strong>every field added after the first deployment must be optional or have a default</strong>. A new <code>required</code> field makes v2 reject every older record, since none of them can contain it.</p>
 <h3>Removing, renaming, renumbering</h3>
 <ul>
-<li><strong>Removing</strong> is the mirror image: remove only optional fields, because old code still insists on a required one and would reject every new record. Protobuf's proto2 guide puts it bluntly: <em>required is forever</em>.</li>
-<li><strong>Never reuse a deleted tag number.</strong> Data written years ago still carries it. Protobuf turns reuse into a compile error with <code>reserved 2;</code> (and <code>reserved "favorite_number";</code> for the name).</li>
-<li><strong>Renaming</strong> is free on the wire, because names never appear in the bytes; <strong>changing a tag number</strong> is not a rename at all but a delete plus an add (more in the misconception box below).</li>
+<li><strong>Removing</strong> is the mirror image. Remove only optional fields, because old code still insists on a required one and would reject every new record. Protobuf's proto2 guide puts it bluntly: <em>required is forever</em>.</li>
+<li><strong>Never reuse a deleted tag number.</strong> Data written years ago still carries it. Protobuf turns reuse into a compile error with <code>reserved 2;</code>. Use <code>reserved "favorite_number";</code> to protect the name as well.</li>
+<li><strong>Renaming</strong> is free on the wire, because names never appear in the bytes. <strong>Changing a tag number</strong> is not a rename at all. It is a delete plus an add (more in the misconception box below).</li>
 </ul>
-<p>Why is reuse so dangerous? If the new field has the same wire type as the old one, nothing fails. A record written in 2019 with <code>favorite_number = 1337</code> under tag 2 decodes as <code>referrer_id = 1337</code>, and old code reads new referrer IDs as favorite numbers: silent corruption in both directions. (If the wire types differ, the value lands among the unknown fields and the field silently reads as unset instead.)</p>
-<p>All of this must hold for <strong>every pair of versions that can coexist</strong>, plus every version whose data is still stored, not just the latest pair. In the visualization, the two cards show the v1 and v2 schemas, and two lanes decode a record in each direction: backward (v2 reads v1's bytes) and forward (v1 reads v2's bytes).</p>`,
+<p>Why is reuse so dangerous? If the new field has the same wire type as the old one, nothing fails. A record written in 2019 with <code>favorite_number = 1337</code> under tag 2 decodes as <code>referrer_id = 1337</code>. Old code reads new referrer IDs as favorite numbers. That is silent corruption in both directions. If the wire types differ, the value lands among the unknown fields, and the field silently reads as unset instead.</p>
+<p>All of this must hold for <strong>every pair of versions that can coexist</strong>, and for every version whose data is still stored, not just the latest pair. In the visualization, two cards show the v1 and v2 schemas. Two lanes decode a record in each direction: backward (v2 reads v1's bytes) and forward (v1 reads v2's bytes).</p>`,
         },
         {
           type: "viz",
           id: "ch4/tag-evolution",
           title: "Evolving a Protobuf schema",
-          caption: `Try every entry in "Schema change" and press Decode to watch the parser walk the chunks. Notice which changes fail loudly (adding or deleting a required field), which corrupt data with no error at all (reusing or renumbering a tag, widening int32 to int64 when old code reads big values), and that old code skips an unknown tag using nothing but its wire type.`,
+          caption: `Try every entry in "Schema change" and press Decode to watch the parser walk the chunks. Notice three things. Some changes fail loudly: adding or deleting a required field. Some corrupt data with no error at all: reusing or renumbering a tag, or widening int32 to int64 when old code reads big values. And old code skips an unknown tag using nothing but its wire type.`,
         },
         {
           type: "text",
-          html: `<p>The loud failures are the lucky ones: a parse error shows up in tests or early in a canary. The dangerous changes decode "successfully" into wrong values.</p>
+          html: `<p>The loud failures are the lucky ones. A parse error shows up in tests or early in a canary. The dangerous changes decode "successfully" into wrong values.</p>
 <h3>Changing a field's type</h3>
-<p>Here the parser's silence hurts most. <code>int32</code>, <code>uint32</code>, <code>int64</code>, <code>uint64</code> and <code>bool</code> all share the VARINT wire type, so swapping one for another never raises an error, even when the meaning breaks. Widening <code>int32</code> to <code>int64</code> is fine for new code reading old data, but old code reading a large new value truncates it to 32 bits: 5,000,000,000 arrives as 705,032,704. <code>sint32</code> and <code>sint64</code> use zigzag, so they don't mix with <code>int32</code> and <code>int64</code>: an <code>int32</code> 1 decodes as <code>sint32</code> −1.</p>
-<p>Turning a single value into a list is allowed in Protobuf only for <code>string</code>, <code>bytes</code> and message fields: new code sees a list of zero or one elements, while old code keeps only the last element (or merges messages). It is <em>not</em> safe for numeric, bool or enum fields, whose repeated form is packed by default in proto3 and won't parse correctly as a single value. Thrift's dedicated list type rules this change out, but in exchange allows nested lists.</p>`,
+<p>Here the parser's silence hurts most. <code>int32</code>, <code>uint32</code>, <code>int64</code>, <code>uint64</code> and <code>bool</code> all share the VARINT wire type. So swapping one for another never raises an error, even when the meaning breaks. Widening <code>int32</code> to <code>int64</code> is fine for new code reading old data. But old code reading a large new value truncates it to 32 bits: 5,000,000,000 arrives as 705,032,704. <code>sint32</code> and <code>sint64</code> use zigzag, so they don't mix with <code>int32</code> and <code>int64</code>. An <code>int32</code> 1 decodes as <code>sint32</code> −1.</p>
+<p>Turning a single value into a list is allowed in Protobuf only for <code>string</code>, <code>bytes</code> and message fields. New code sees a list of zero or one elements. Old code keeps only the last element, or merges messages. It is <em>not</em> safe for numeric, bool or enum fields. Their repeated form is packed by default in proto3, and old code won't parse it correctly as a single value. Thrift's dedicated list type rules this change out, but in exchange it allows nested lists.</p>`,
         },
         {
           type: "table",
@@ -926,14 +935,14 @@ message Person {
   <text x="268" y="258" font-size="12" text-anchor="middle">old data reads</text>
   <text x="268" y="277" font-size="12" text-anchor="middle">as referrer_id</text>
 </svg>`,
-          caption: `Deleting a field ends its use, not its tag's existence: years of stored data still carry tag 2. <code>reserved</code> is a note from past you that the compiler enforces.`,
+          caption: `Deleting a field ends its use, not its tag's existence. Years of stored data still carry tag 2. <code>reserved</code> is a note from past you that the compiler enforces.`,
         },
         {
           type: "text",
           html: `<h3>Two traps that pass every compile check</h3>
-<p><strong>Adding an enum value</strong> looks additive, but old code has never heard of it. Say v1 has <code>enum Plan { FREE = 0; PRO = 1; }</code> and v2 adds <code>TEAM = 2</code>. What v1 does with a 2 depends on the syntax. proto2 enums are <em>closed</em>: C++ and Java parsers move the unrecognized value into the unknown fields and report the field as unset, so it reads as its default, <code>FREE</code>, and a paying team is treated as a free user. proto3 enums are <em>open</em>: the field keeps the raw number, and Java exposes it as <code>UNRECOGNIZED</code>.</p>
-<p>The defenses: make value 0 a sentinel such as <code>PLAN_UNSPECIFIED</code> (proto3 requires the first value to be 0 and uses it as the default, so the unknown plan would at least read as "unspecified" rather than as a real plan), never renumber or reuse enum numbers (reserve them), and make old code handle unknown values explicitly instead of falling into a default branch.</p>
-<p><strong>Field presence</strong> is the second trap. In proto3, a plain scalar field can't tell "not set" from its zero value: new code reading a record written before <code>favorite_number</code> existed sees <code>0</code>, just as if someone had really chosen 0. If missing must differ from zero, declare the field with explicit <code>optional</code> (Protobuf 3.15 and later), use a wrapper type such as <code>google.protobuf.Int64Value</code>, or put it in a <code>oneof</code>. proto2 optional fields always track presence, with <code>has_</code> accessors.</p>`,
+<p><strong>Adding an enum value</strong> looks additive, but old code has never heard of it. Say v1 has <code>enum Plan { FREE = 0; PRO = 1; }</code> and v2 adds <code>TEAM = 2</code>. What v1 does with a 2 depends on the syntax. proto2 enums are <em>closed</em>. C++ and Java parsers move the unrecognized value into the unknown fields and report the field as unset. So it reads as its default, <code>FREE</code>, and a paying team is treated as a free user. proto3 enums are <em>open</em>. The field keeps the raw number, and Java exposes it as <code>UNRECOGNIZED</code>.</p>
+<p>There are three defenses. First, make value 0 a sentinel such as <code>PLAN_UNSPECIFIED</code>. In proto3, the first value has to be 0, and it is used as the default. So the unknown plan would at least read as "unspecified" rather than as a real plan. Second, never renumber or reuse enum numbers, and reserve them. Third, make old code handle unknown values explicitly instead of falling into a default branch.</p>
+<p><strong>Field presence</strong> is the second trap. In proto3, a plain scalar field can't tell "not set" from its zero value. New code reading a record written before <code>favorite_number</code> existed sees <code>0</code>, just as if someone had really chosen 0. If missing must differ from zero, you have three options. Declare the field with explicit <code>optional</code> (Protobuf 3.15 and later). Use a wrapper type such as <code>google.protobuf.Int64Value</code>. Or put it in a <code>oneof</code>. proto2 optional fields always track presence, with <code>has_</code> accessors.</p>`,
         },
         {
           type: "realworld",
@@ -947,30 +956,33 @@ message Person {
             {
               org: "Protocol Buffers docs",
               tag: "reserved",
-              html: `The language guide tells you to list deleted field numbers (and names) in a <code>reserved</code> statement, so that any later edit reusing them fails to compile, and it lists tag reuse among the changes that corrupt data.`,
+              html: `The language guide tells you to list deleted field numbers, and names, in a <code>reserved</code> statement. Any later edit that reuses them then fails to compile. The guide also lists tag reuse among the changes that corrupt data.`,
             },
             {
               org: "Buf",
               tag: "breaking-change checks",
-              html: `The Buf CLI's <code>buf breaking</code> compares .proto files against a previous version (for example the main branch) and fails CI on wire- or source-incompatible changes such as deleted or renumbered fields.`,
+              html: `The Buf CLI's <code>buf breaking</code> compares .proto files against a previous version, for example the main branch. It fails CI on changes that break the wire format or the source, such as deleted or renumbered fields.`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Google's experience with evolution shaped <strong>proto3</strong> (2016), which dropped <code>required</code> altogether. Early proto3 also discarded unknown fields, breaking the pass-through that forward compatibility depends on; preservation came back in version 3.5 (2017), and explicit <code>optional</code> for fields where "unset" must differ from zero returned in 3.15 (2021). <strong>Protobuf Editions</strong> (starting with edition 2023) replace the proto2/proto3 split: each file or field chooses behaviors such as presence tracking and open or closed enums, while the wire format stays the same. And teams increasingly enforce the rules mechanically, with CI checks like the <code>buf breaking</code> one above, so a renumbered or reused tag fails the build instead of corrupting production data.</p>`,
+          html: `<p>Google's experience with evolution shaped <strong>proto3</strong>, released in 2016, which dropped <code>required</code> altogether. Early proto3 also discarded unknown fields. That broke the pass-through that forward compatibility depends on. Preservation came back in version 3.5 (2017). Explicit <code>optional</code>, for fields where "unset" must differ from zero, returned in 3.15 (2021).</p>
+<p><strong>Protobuf Editions</strong>, starting with edition 2023, replace the proto2/proto3 split. Each file or field chooses behaviors such as presence tracking and open or closed enums, while the wire format stays the same. Teams also increasingly enforce the rules mechanically, with CI checks like the <code>buf breaking</code> one above. A renumbered or reused tag then fails the build instead of corrupting production data.</p>`,
         },
         {
           type: "callout",
           tone: "mistake",
           title: "Renaming is free; renumbering never is",
-          html: `<p>Two opposite misconceptions. "Renaming a field breaks compatibility": not on the wire, where only the tag travels, though it does break Protobuf's JSON mapping and text format (which use names) and any code that refers to the old name. "Renumbering is just tidying up": never. Moving <code>interests</code> from tag 3 to tag 5 makes every existing record's interests invisible to new code, and every new record's interests invisible to old code, with no error.</p>`,
+          html: `<p>Two opposite misconceptions. First: "Renaming a field breaks compatibility." Not on the wire, where only the tag travels. It does break Protobuf's JSON mapping and text format, which use names, and any code that refers to the old name.</p>
+<p>Second: "Renumbering is just tidying up." Never. Moving <code>interests</code> from tag 3 to tag 5 makes every existing record's interests invisible to new code. It makes every new record's interests invisible to old code. And there's no error.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"<em>A teammate deleted field 2 last quarter and now wants to reuse number 2 for a new field. What do you say?</em>" A strong answer: tags are identity, and stored data still carries tag 2 with the same wire type, so new code would silently read old favorite numbers as the new field, and old code would do the reverse. Reserve the number and the name, pick a fresh tag, and enforce it with <code>reserved</code> plus a breaking-change check in CI. Extra credit for the general rules (new fields optional, never remove a required one, enums with an <code>UNSPECIFIED</code> zero, widen a type only once no old reader can see large values) and for asking which versions, and which stored data, still exist.</p>`,
+          html: `<p>"<em>A teammate deleted field 2 last quarter and now wants to reuse number 2 for a new field. What do you say?</em>" Here's a good answer in outline. Tags are identity. Stored data still carries tag 2 with the same wire type. So new code would silently read old favorite numbers as the new field, and old code would do the reverse. Reserve the number and the name, and pick a fresh tag. Enforce it with <code>reserved</code> plus a breaking-change check in CI.</p>
+<p>For extra credit, state the general rules. Make new fields optional and never remove a required one. Give enums an <code>UNSPECIFIED</code> zero, and widen a type only once no old reader can see large values. Then ask which versions, and which stored data, still exist.</p>`,
         },
         {
           type: "quiz",
@@ -982,7 +994,7 @@ message Person {
             "Protobuf detects the reuse by comparing schema hashes",
           ],
           answer: 1,
-          explain: `Only the tag and the wire type travel on the wire. Tag 2 with a varint matches the new field perfectly, so 1337 becomes <code>referrer_id = 1337</code> with no error, and A is wrong because the types agree. Option C is the tempting one, but names never appear in the binary encoding, so a parser can't notice they differ. Protobuf has no schema hash (D). <code>reserved 2;</code> would have turned this mistake into a compile error.`,
+          explain: `Only the tag and the wire type travel on the wire. Tag 2 with a varint matches the new field perfectly, so 1337 becomes <code>referrer_id = 1337</code> with no error. A is wrong because the types agree. Option C is the tempting one, but names never appear in the binary encoding, so a parser can't notice they differ. Protobuf has no schema hash (D). <code>reserved 2;</code> would have turned this mistake into a compile error.`,
         },
       ],
     },

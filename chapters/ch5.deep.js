@@ -1,9 +1,9 @@
 // Chapter 5 deep dive, part 1 (hook + first half of the sections). Authoring guide: docs/AUTHORING.md
 // Diagrams carry two SVGs (.ch5d-w for wide screens, .ch5d-n for phones) and a tiny <style> that swaps them.
 DDIA.registerDeepDive("ch5", {
-  hook: `<p>You edit your profile bio, press <strong>Save</strong>, and the page reloads with your <em>old</em> bio. You try again: same thing. Ten seconds later the new text shows up on its own. Nothing was lost. The write reached the database fine, but the reload was answered by a <strong>read replica</strong> that was a couple of seconds behind.</p>
-<p>Now the same problem at the scale of a company. On 21 October 2018 at 22:52 UTC, routine replacement of failing 100G optical equipment cut GitHub's US East Coast network hub off from its primary East Coast data center for <strong>43 seconds</strong>. That was long enough for Orchestrator, GitHub's failover tool, to promote database servers on the West Coast to primary. When the link came back, each coast held writes the other had never seen. Rather than throw any of them away or risk mixing up users' data, GitHub ran in a degraded state for <strong>24 hours and 11 minutes</strong> while it reconciled.</p>
-<p>Both stories have the same root. Copying bytes to another machine is trivial; keeping several copies in agreement while machines crash, networks split and users write at the same moment is the entire subject of this chapter. There are three broad answers. Let <strong>one leader</strong> put every write in order. Let <strong>several leaders</strong> accept writes and reconcile afterwards. Or have <strong>no leader</strong> at all, and rely on overlapping groups of replicas. Each one moves the disagreement to a different place, and each section below shows exactly where.</p>`,
+  hook: `<p>You edit your profile bio, press <strong>Save</strong>, and the page reloads with your <em>old</em> bio. You try again: same thing. Ten seconds later the new text shows up on its own. Nothing was lost. The write reached the database fine, but a <strong>read replica</strong> that was a couple of seconds behind answered the reload.</p>
+<p>Now the same problem at the scale of a company. On 21 October 2018 at 22:52 UTC, routine replacement of failing 100G optical equipment cut GitHub's US East Coast network hub off from its primary East Coast data center. The link was down for <strong>43 seconds</strong>. That was long enough for Orchestrator, GitHub's failover tool, to promote database servers on the West Coast to primary. When the link came back, each coast held writes the other had never seen. GitHub didn't want to throw any of them away or risk mixing up users' data. So it ran in a degraded state for <strong>24 hours and 11 minutes</strong> while it reconciled.</p>
+<p>Both stories come down to the same problem. Copying bytes is easy, but keeping copies in sync gets hard when machines crash, links go down or users write at once. Let <strong>one leader</strong> put every write in order, or let <strong>several leaders</strong> take writes and sort out clashes later. With <strong>no leader</strong>, use groups of copies that overlap. Each choice moves the disagreement to a different place.</p>`,
   sections: [
     // ------------------------------------------------------------------ 1
     {
@@ -12,23 +12,24 @@ DDIA.registerDeepDive("ch5", {
       kicker: "Motivation",
       concepts: ["why-replicate"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>If one machine holds all the data, it answers every read, faraway users have to wait, and a crash takes the service down. Keep live copies in more places and send each change to all of them.</p>` },
         {
           type: "problem",
-          html: `<p>Picture a growing app whose whole database lives on <strong>one server</strong> in Virginia. That server is a single failure domain: when its disk, power supply or kernel gives out, the data and the service disappear together. It is a single location: a user in Sydney pays a round trip of roughly 200 ms across the Pacific on every query. And it is a single machine's worth of read capacity: a read-heavy product pegs its CPU long before writes become a problem.</p>
-<p>The obvious fix is a nightly backup, or a copy of the data directory on a second machine. Restoring takes hours and loses up to a day of writes. Worse, copying a live database's files while writes continue produces a <strong>torn copy</strong>: the first files reflect 2:00 a.m., the last ones 2:07, and the result may not even be internally consistent. Copying data once is easy. The trouble is that real data never stops changing, and every copy has to apply every change.</p>`,
+          html: `<p>Picture a growing app whose whole database lives on <strong>one server</strong> in Virginia. That one server is a single failure domain: if its disk, power supply or kernel gives out, both the data and the service become unavailable. It sits in one place, so a user in Sydney pays a round trip of roughly 200 ms across the Pacific on every query. And it has only one machine's worth of read capacity, so a read-heavy product pegs its CPU long before writes become a problem.</p>
+<p>The obvious fix is a nightly backup, or a copy of the data directory on a second machine. Restoring takes hours and loses up to a day of writes. Worse, copying a live database's files while writes continue produces a <strong>torn copy</strong>. The first files reflect 2:00 a.m. and the last ones 2:07, so the result may not even be internally consistent. Copying data once is easy. The trouble is that real data never stops changing, and every copy has to apply every change.</p>`,
         },
         {
           type: "text",
           html: `<h3>Three reasons to keep live copies</h3>
 <p><strong>Lower latency.</strong> Light in fiber needs time to cross an ocean, and no hardware upgrade changes that. A replica in Sydney turns a 200 ms round trip into a few milliseconds for Australian readers. Keeping data physically close to the people who use it is called geo-distribution.</p>
-<p><strong>Higher availability.</strong> If a machine dies, or a whole datacenter loses power, another copy keeps serving. Restoring from a backup means hours of downtime; promoting a live replica takes seconds to minutes. Replication is how a database rides out the routine hardware and software faults from Chapter 1.</p>
-<p><strong>More read throughput.</strong> If most queries are reads, every extra machine that holds the data is another machine that can answer them. Ten replicas can serve roughly ten times the reads of one, which is why read-heavy sites such as Wikipedia send most queries to replicas.</p>
-<p>Notice what is missing: <strong>write throughput</strong>. Every replica has to apply every write, so adding replicas adds work to each write instead of spreading it. This is the most common misconception about replication. If one machine cannot keep up with your writes, you have to split the data into partitions (<a href="#/ch6/learn/why-partition">Chapter 6</a>). This chapter assumes every node holds a full copy of the dataset; real systems usually do both, with each partition replicated on several nodes.</p>
-<p>From here to the end of Part II, the book assumes the <strong>shared-nothing</strong> architecture from <a href="#/ch1/learn/coping-with-load">Chapter 1</a>: independent machines, each with its own CPU, memory and disks, that cooperate only by sending messages over a network.</p>`,
+<p><strong>Higher availability.</strong> If a machine dies, or a whole datacenter loses power, another copy keeps serving. Restoring from a backup means hours of downtime. Promoting a live replica takes seconds to minutes. Replication is how a database rides out the routine hardware and software faults from Chapter 1.</p>
+<p><strong>More read throughput.</strong> If most queries are reads, every extra machine that holds the data is another machine that can answer them. Ten replicas can serve roughly ten times the reads of one. That's why read-heavy sites such as Wikipedia send most queries to replicas.</p>
+<p>Notice what is missing: <strong>write throughput</strong>. Every replica has to apply every write, so adding replicas adds work to each write instead of spreading it. This is the most common misconception about replication. If one machine can't keep up with your writes, you have to split the data into partitions (<a href="#/ch6/learn/why-partition">Chapter 6</a>). This chapter assumes every node holds a full copy of the dataset. Real systems usually do both, with each partition replicated on several nodes.</p>
+<p>From here to the end of Part II, the book assumes the <strong>shared-nothing</strong> architecture from <a href="#/ch1/learn/coping-with-load">Chapter 1</a>. That means independent machines, each with its own CPU, memory and disks, that cooperate only by sending messages over a network.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Keep <strong>live copies</strong> (replicas) on several machines and continuously ship every change to all of them. The rest of the chapter answers two questions: how changes travel between replicas, and what the system does during the window in which the copies disagree.</p>`,
+          html: `<p>Keep <strong>live copies</strong> (replicas) on several machines and continuously ship every change to all of them. The rest of the chapter answers two questions. How do changes travel between replicas? And what does the system do during the window in which the copies disagree?</p>`,
         },
         {
           type: "diagram",
@@ -177,14 +178,14 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "text",
           html: `<h3>All the difficulty is in the changes</h3>
-<p>If data never changed, replication would be a one-time copy. Everything hard comes from propagating changes, and there are three families of algorithms for it, which the rest of the chapter takes in turn:</p>
+<p>If data never changed, replication would be a one-time copy. Everything hard comes from propagating changes. There are three families of algorithms for it, and the rest of the chapter takes them in turn:</p>
 <ul>
 <li><strong>Single-leader:</strong> one node accepts all writes and streams them to the others in one fixed order. PostgreSQL, MySQL, MongoDB and Kafka work this way.</li>
 <li><strong>Multi-leader:</strong> several nodes, typically one per region, accept writes and exchange them asynchronously, so two of them can accept conflicting writes.</li>
-<li><strong>Leaderless:</strong> clients send each write to several replicas and read from several, relying on overlapping quorums instead of one node that orders writes. Cassandra and Riak work this way.</li>
+<li><strong>Leaderless:</strong> clients send each write to several replicas and read from several. Instead of one node that orders writes, they rely on overlapping groups of replicas (quorums). Cassandra and Riak work this way.</li>
 </ul>
-<p>Two decisions come up in every family: whether to replicate <strong>synchronously or asynchronously</strong>, and what to do with a replica that has <strong>failed or fallen behind</strong>. In most databases each is a configuration flag or two, but the consequences run deep. They decide whether a crash loses writes the client was told were saved, whether one slow disk can stall the whole system, and whether users see stale data.</p>
-<p>None of this is new. The theory goes back to database research in the 1970s, and it has aged well because the ways networks and machines misbehave have not changed: packets are still delayed and lost, and machines still crash. What changed is the audience. Ordinary application developers now build on replicated, often asynchronous, databases every day, and phrases like <em>eventual consistency</em> are used widely and understood poorly.</p>`,
+<p>Two decisions come up in every family. Should you replicate <strong>synchronously or asynchronously</strong>? And what do you do with a replica that has <strong>failed or fallen behind</strong>? In most databases each is a flag or two in the configuration, but the consequences run deep. They decide whether a crash loses writes the client was told were saved, and whether one slow disk can stall the whole system. They also decide whether users see stale data.</p>
+<p>None of this is new. The theory goes back to database research in the 1970s. It has aged well because networks and machines still misbehave in the same ways: packets are delayed and lost, and machines crash. What changed is the audience. Ordinary application developers now build on replicated, often asynchronous, databases every day. Phrases like <em>eventual consistency</em> get used a lot and understood poorly.</p>`,
         },
         {
           type: "compare",
@@ -201,7 +202,7 @@ DDIA.registerDeepDive("ch5", {
           tone: "mistake",
           title: "Common misconception: a replica is a backup",
           html: `<p>A replica copies <em>everything</em>, including your mistakes. A <code>DELETE</code> without a <code>WHERE</code>, a buggy migration or a dropped table reaches every follower within milliseconds. Replication protects you from machines failing, not from people and software doing the wrong thing.</p>
-<p>You still need <strong>point-in-time backups</strong>: a periodic base backup plus an archive of the log, so you can restore to the moment just before the mistake. A middle ground is a <strong>delayed replica</strong> that deliberately applies changes, say, an hour late (PostgreSQL's <code>recovery_min_apply_delay</code>, MySQL's <code>SOURCE_DELAY</code>), which gives you an hour to stop it before a bad change lands.</p>`,
+<p>You still need <strong>point-in-time backups</strong>. That means a periodic base backup plus an archive of the log, so you can restore to the moment just before the mistake. A middle ground is a <strong>delayed replica</strong> that deliberately applies changes late, say an hour late. PostgreSQL has <code>recovery_min_apply_delay</code> for this, and MySQL has <code>SOURCE_DELAY</code>. A bad change takes an hour to land, which gives you time to stop it.</p>`,
         },
         {
           type: "timeline",
@@ -212,7 +213,7 @@ DDIA.registerDeepDive("ch5", {
             { year: "2008", html: "Facebook open-sources <strong>Cassandra</strong>, pairing Dynamo-style replication with a Bigtable-style data model." },
             { year: "2010", html: "<strong>PostgreSQL 9.0</strong> ships built-in streaming replication and hot standby (read-only queries on replicas)." },
             { year: "2011", html: "Shapiro, Preguiça, Baquero and Zawirski formalize <strong>CRDTs</strong>, data types whose concurrent updates always merge." },
-            { year: "2014", html: "The <strong>Raft</strong> paper makes consensus-based log replication approachable; etcd, CockroachDB and many newer systems adopt it." },
+            { year: "2014", html: "The <strong>Raft</strong> paper makes consensus-based log replication approachable. etcd, CockroachDB and many newer systems adopt it." },
             { year: "2017", html: "<strong>PostgreSQL 10</strong> adds built-in logical replication." },
             { year: "2020", html: "<strong>Amazon S3</strong> becomes strongly read-after-write consistent." },
             { year: "2021", html: "<strong>MongoDB 5.0</strong> makes majority acknowledgement the default write concern, and <strong>Kafka 3.0</strong> makes <code>acks=all</code> the producer default." },
@@ -221,9 +222,9 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "realworld",
           items: [
-            { org: "Amazon Aurora", year: "2017", tag: "availability", html: "Aurora's storage keeps <strong>six copies</strong> of every data page, two in each of three Availability Zones. A write needs 4 of the 6 copies to acknowledge and a read needs 3, so Aurora can lose a whole AZ and keep writing, or an AZ plus one more node without losing data (SIGMOD 2017 paper)." },
-            { org: "GitLab", year: "2017", tag: "replicas are not backups", html: "GitLab's January 2017 data loss is the standard proof that replicas are not backups. When the primary's data directory was deleted by mistake, the replicas had nothing to offer, and the only thing left to fall back on was a snapshot about six hours old. <a href=\"#/ch5/learn/node-outages\">How it began</a>, with a lagging replica that had to be re-seeded, comes up under node outages; the full incident is in <a href=\"#/ch12/learn/trust-but-verify\">Chapter 12</a>." },
-            { org: "Wikipedia", tag: "read scaling", html: "Wikimedia runs its MediaWiki databases on MariaDB in sections, each with one primary and several replicas, and MediaWiki's load balancer sends most reads to replicas. It is textbook read scaling on top of single-leader replication." },
+            { org: "Amazon Aurora", year: "2017", tag: "availability", html: "Aurora's storage keeps <strong>six copies</strong> of every data page, two in each of three Availability Zones (AZs). A write needs 4 of the 6 copies to acknowledge, and a read needs 3. So Aurora can lose a whole AZ and keep writing. It can also lose an AZ plus one more node without losing data (SIGMOD 2017 paper)." },
+            { org: "GitLab", year: "2017", tag: "replicas are not backups", html: "GitLab's January 2017 data loss is the standard proof that replicas are not backups. The primary's data directory was deleted by mistake. The replicas had nothing to offer, and the only thing left to fall back on was a snapshot about six hours old. <a href=\"#/ch5/learn/node-outages\">How it began</a>, with a lagging replica that had to be re-seeded, comes up under node outages. The full incident is in <a href=\"#/ch12/learn/trust-but-verify\">Chapter 12</a>." },
+            { org: "Wikipedia", tag: "read scaling", html: "Wikimedia runs its MediaWiki databases on MariaDB, split into sections. Each section has one primary and several replicas, and MediaWiki's load balancer sends most reads to the replicas. It's textbook read scaling on top of single-leader replication." },
           ],
         },
         {
@@ -238,7 +239,8 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>'Why would you add replicas?' sounds like a warm-up, but interviewers use it to check whether you know the limits. A strong answer names the three benefits and immediately adds that replicas don't raise write throughput (that takes partitioning) and don't replace backups. Then it turns the question into decisions: which reads can tolerate staleness, how much data you can afford to lose if the leader dies (which decides synchronous vs asynchronous), and whether you need writes in more than one region (which decides single-leader vs multi-leader).</p>`,
+          html: `<p>When interviewers ask why you'd add replicas, they want to hear the limits as well as the gains. A good answer goes like this: replicas can make reads faster, serve more of them and keep the service up through a crash. They don't replace backups, and scaling writes takes partitioning.</p>
+<p>Decide which reads can put up with old data. How much data you can afford to lose if the leader dies determines whether to wait for followers before saying "saved". Whether you need to write in more than one region determines whether to use one leader or several.</p>`,
         },
         {
           type: "quiz",
@@ -250,7 +252,7 @@ DDIA.registerDeepDive("ch5", {
             "Keeping a recent copy of the data if the primary's disk dies",
           ],
           answer: 1,
-          explain: "Every replica must apply every write, so write capacity is still bounded by what one node can apply, plus replication overhead; scaling writes needs partitioning (Chapter 6). D is the tempting wrong pick because asynchronous replicas can lag, but a lagging replica is still a recent copy: only the last unreplicated moments are at risk, instead of everything since the last backup.",
+          explain: "Every replica must apply every write, so write capacity is still bounded by what one node can apply, plus some replication overhead. Scaling writes needs partitioning (Chapter 6). D is the tempting wrong pick, because asynchronous replicas can lag. But a lagging replica is still a recent copy. Only the last unreplicated moments are at risk, instead of everything since the last backup.",
         },
       ],
     },
@@ -261,57 +263,59 @@ DDIA.registerDeepDive("ch5", {
       kicker: "Single-leader replication",
       concepts: ["single-leader-replication", "synchronous-vs-asynchronous-replication", "semi-synchronous-replication"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>If machines make the same changes in different orders, their copies can disagree, so put one machine in charge of the order. Waiting for more copies before you say "saved" helps prevent data loss, but can slow or stop new changes.</p>` },
         {
           type: "problem",
-          html: `<p>Let every replica accept writes independently and two of them can apply the same pair of updates, say <em>set balance to 0</em> and <em>add 50</em>, in opposite orders. One replica ends with 50, the other with 0, and neither knows anything is wrong. The simplest cure is to let exactly <strong>one node decide the order</strong> of all writes.</p>
-<p>That immediately raises a second question: when does that node tell the client "OK"? If it waits for every follower, one slow or dead follower stalls every write in the system. If it waits for none, the client can be told "saved" for a write that exists on exactly one machine, which may die a millisecond later.</p>`,
+          html: `<p>Suppose every replica accepts writes on its own. Two of them can then apply the same pair of updates, say <em>set balance to 0</em> and <em>add 50</em>, in opposite orders. One replica ends with 50 and the other with 0, and neither knows anything is wrong. The simplest cure is to let exactly <strong>one node decide the order</strong> of all writes.</p>
+<p>That raises a second question: when does that node tell the client "OK"? If it waits for every follower, one slow or dead follower stalls every write in the system. If it waits for none, the client can be told "saved" for a write that exists on exactly one machine. That machine may die a millisecond later.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Route every write through one <strong>leader</strong> that streams an ordered change log to its <strong>followers</strong>. The one real dial is how many followers must confirm a write before the client hears OK, and that dial trades latency and availability against durability.</p>`,
+          html: `<p>Route every write through one <strong>leader</strong>, which streams an ordered change log to its <strong>followers</strong>. The one real dial is how many followers must confirm a write before the client hears OK. Turning it up buys durability and costs latency and availability.</p>`,
         },
         {
           type: "text",
           html: `<h3>How it works</h3>
-<p>One replica is designated the <strong>leader</strong> (also called primary or master). Clients send every write to it. The leader applies the write to its own storage and appends it to its <strong>replication log</strong>, also called the change stream. The other replicas, the <strong>followers</strong> (secondaries, read replicas, standbys), consume that log and apply the changes in exactly the same order. Because there is a single order, the followers converge on the leader's data and two writes can never conflict.</p>
-<p>Writes are accepted only by the leader; reads can go to the leader or to any follower. (In PostgreSQL, <em>hot standby</em> specifically means a standby that also answers read-only queries; a warm standby only waits to take over.)</p>
-<p>This is the default design in relational databases: PostgreSQL streaming replication, MySQL, Oracle Data Guard and SQL Server Always On availability groups all work this way. So do MongoDB replica sets, every Kafka partition (one leader replica, several followers) and replicated block devices such as DRBD.</p>
+<p>One replica is designated the <strong>leader</strong>, also called the primary or master. Clients send every write to it. The leader applies the write to its own storage and appends it to its <strong>replication log</strong>, also called the change stream. The other replicas are the <strong>followers</strong>, also called secondaries, read replicas or standbys. They read that log and apply the changes in exactly the same order. Because there is a single order, the followers converge on the leader's data and two writes can never conflict.</p>
+<p>Only the leader accepts writes. Reads can go to the leader or to any follower. In PostgreSQL, <em>hot standby</em> specifically means a standby that also answers read-only queries. A warm standby only waits to take over.</p>
+<p>This is the default design in relational databases. PostgreSQL streaming replication, MySQL, Oracle Data Guard and SQL Server Always On availability groups all work this way. So do MongoDB replica sets and replicated block devices such as DRBD. So does every Kafka partition, which has one leader replica and several followers.</p>
 <h3>Who waits for whom</h3>
-<p>Say a user changes their profile picture. The leader receives the update and forwards it to two followers. Follower 1 is <strong>synchronous</strong>: the leader waits until F1 confirms it has the change before telling the user "saved". Follower 2 is <strong>asynchronous</strong>: the leader sends the change and moves on without waiting. Usually both finish within milliseconds, but nothing guarantees that. A follower recovering from a crash, a saturated network or a busy disk can stretch it to seconds or minutes.</p>
-<p>In the simulation below, a client (blue) writes to the leader (violet), which replicates to two followers (cyan). Each node shows the tail of its log. A square turns green once the client has been told OK, and an acknowledged write that so far exists <em>only</em> on the leader gets a dashed amber outline: it is at risk. F2 sits behind a slow link (300 ms round trip against F1's 4 ms). Switch between the three modes and try two things: make the system lose a write it acknowledged, then make it stop accepting writes altogether.</p>`,
+<p>Say a user changes their profile picture. The leader receives the update and forwards it to two followers. Follower 1 is <strong>synchronous</strong>: the leader waits until F1 confirms it has the change before telling the user "saved". Follower 2 is <strong>asynchronous</strong>: the leader sends the change and moves on without waiting. Usually both finish within milliseconds, but nothing guarantees that. A follower that is recovering from a crash, a saturated network or a busy disk can stretch it to seconds or minutes.</p>
+<p>In the simulation below, the blue client writes to the violet leader, which sends the write to two cyan followers. Each node shows the end of its log, and a square turns green when the client hears OK. A dashed amber outline marks an acknowledged write that only the leader has and could still lose. F2 sits behind a slow link: its round trip takes 300 ms, compared with 4 ms for F1. Switch between the three modes and try to lose an acknowledged write, then to stop the system accepting writes altogether.</p>`,
         },
         {
           type: "viz",
           id: "ch5/sync-async",
           title: "Sync, semi-sync and async replication",
-          caption: "Try Async: press Write twice, and as soon as both new squares turn green, press Crash leader. Notice the red squares on the old leader: writes the client was told succeeded, gone after failover. Reset, pick Sync and Crash F2: the next Write blocks until you revive F2. In Semi-sync, Crash F1 and watch F2 take over as the synchronous follower.",
+          caption: "Try Async: press Write twice, and as soon as both new squares turn green, press Crash leader. Notice the red squares on the old leader. Those are writes the client was told succeeded, and they are gone after failover. Now press Reset, pick Sync and press Crash F2. The next Write blocks until you revive F2. Last, pick Semi-sync and press Crash F1, and watch F2 take over as the synchronous follower.",
         },
         {
           type: "text",
           html: `<p>Those two failures bracket the whole design space.</p>
-<p><strong>Fully synchronous</strong> replication guarantees every follower has every acknowledged write, so failing over can never lose data. But the leader has to block whenever <em>any</em> follower fails to answer, whether from a crash, a network blip or a slow disk. With three followers you have three ways to halt every write in the system, so making all followers synchronous is impractical. Latency suffers too: the leader commits locally (call it 1 ms) and then waits for the <em>slowest</em> follower it depends on. In the simulation that is 1 + max(4, 300) = <strong>301 ms</strong> per write, all because of one slow link. This is tail latency amplification from Chapter 1: the more nodes you wait for, the likelier one of them is having a bad moment.</p>
-<p><strong>Fully asynchronous</strong> replication never blocks: the client hears OK right after the leader's local commit. The price is durability. An acknowledged write may exist on exactly one machine, and if that machine dies before shipping it, a promoted follower will not have it. Giving up durability sounds like a bad deal, yet fully asynchronous replication is extremely common, especially with many followers or with followers in distant regions, where waiting would be slow.</p>
-<p><strong>Semi-synchronous</strong> replication, as the book defines it, sits in between: exactly one follower is synchronous and the rest are asynchronous. If the synchronous follower becomes unavailable or slow, one of the asynchronous followers is made synchronous instead. You always have an up-to-date copy on at least two nodes, without depending on any particular follower being healthy. A close relative is waiting for <em>any k of n</em> followers: the leader takes the fastest acknowledgements, so a single slow follower no longer dictates latency.</p>
+<p><strong>Fully synchronous</strong> replication guarantees that every follower has every acknowledged write, so failing over can never lose data. But the leader has to block whenever <em>any</em> follower fails to answer, whether from a crash, a network blip or a slow disk. With three followers, you have three ways to halt every write in the system. That makes it impractical to make all followers synchronous.</p>
+<p>Latency suffers too. The leader commits locally (call it 1 ms) and then waits for the <em>slowest</em> follower it depends on. In the simulation that is 1 + max(4, 300) = <strong>301 ms</strong> per write, all because of one slow link. This is the tail latency amplification from Chapter 1: the more nodes you wait for, the likelier one of them is having a bad moment.</p>
+<p><strong>Fully asynchronous</strong> replication never blocks: the client hears OK right after the leader's local commit. The price is durability. An acknowledged write may exist on exactly one machine. If that machine dies before shipping it, a promoted follower won't have it. Giving up durability sounds like a bad deal, yet fully asynchronous replication is extremely common. It's especially common with many followers or with followers in distant regions, where waiting would be slow.</p>
+<p><strong>Semi-synchronous</strong> replication, as the book defines it, sits in between. Exactly one follower is synchronous and the rest are asynchronous. If the synchronous follower becomes unavailable or slow, one of the asynchronous followers is made synchronous instead. So you always have an up-to-date copy on at least two nodes, without depending on any particular follower being healthy. A close relative is waiting for <em>any k of n</em> followers. The leader takes the fastest acknowledgements, so a single slow follower no longer dictates latency.</p>
 <h3>What vendors actually ship</h3>
-<p>"Semi-sync" means different things in different products, and the differences surface exactly during an outage.</p>
+<p>"Semi-sync" means different things in different products. The differences show up exactly during an outage.</p>
 <ul>
-<li><strong>MySQL semi-synchronous replication</strong> waits for an acknowledgement from <em>any</em> <code>rpl_semi_sync_master_wait_for_slave_count</code> replicas (default 1). If none answers within <code>rpl_semi_sync_master_timeout</code> (default 10,000 ms), it silently reverts to asynchronous replication and keeps committing. That bounds latency, but durability is quietly downgraded at the very moment something is already wrong. Since 5.7 the default wait point is <code>AFTER_SYNC</code> (often called lossless semi-sync): the leader waits for the acknowledgement before committing in the storage engine, so no other session can see a write that no replica has. MySQL 8.0.26 introduced new names (<code>rpl_semi_sync_source_*</code>) and deprecated the old ones.</li>
-<li><strong>PostgreSQL</strong> lists synchronous standbys in <code>synchronous_standby_names</code>. <code>FIRST 1 (s1, s2)</code> waits for the highest-priority connected standby, so if s1 disappears s2 takes over the synchronous role: the book's semi-sync. <code>ANY 2 (s1, s2, s3)</code> (quorum commit, since version 10) waits for any two. PostgreSQL never degrades to asynchronous by itself: if no synchronous standby is connected, commits wait indefinitely.</li>
+<li><strong>MySQL semi-synchronous replication</strong> waits for an acknowledgement from <em>any</em> <code>rpl_semi_sync_master_wait_for_slave_count</code> replicas. The default is 1. If none answers within <code>rpl_semi_sync_master_timeout</code>, which defaults to 10,000 ms, it silently reverts to asynchronous replication and keeps committing. That bounds latency, but durability is quietly downgraded at the very moment something is already wrong. Since 5.7 the default wait point is <code>AFTER_SYNC</code>, often called lossless semi-sync. The leader waits for the acknowledgement before committing in the storage engine, so no other session can see a write that no replica has. MySQL 8.0.26 introduced new names, <code>rpl_semi_sync_source_*</code>, and deprecated the old ones.</li>
+<li><strong>PostgreSQL</strong> lists synchronous standbys in <code>synchronous_standby_names</code>. <code>FIRST 1 (s1, s2)</code> waits for the highest-priority connected standby. If s1 disappears, s2 takes over the synchronous role, which is the book's semi-sync. <code>ANY 2 (s1, s2, s3)</code> waits for any two of the three. This is called quorum commit, and it has existed since version 10. PostgreSQL never degrades to asynchronous by itself: if no synchronous standby is connected, commits wait indefinitely.</li>
 </ul>
-<p>PostgreSQL also lets each transaction choose how far its commit must travel before the client hears OK, through <code>synchronous_commit</code>. The ladder is worth knowing because it separates <em>durable</em> from <em>visible</em>: the default level guarantees the standby has your write on disk, not that a query on the standby can see it yet.</p>`,
+<p>PostgreSQL also lets each transaction choose how far its commit must travel before the client hears OK. The setting is <code>synchronous_commit</code>. The ladder below is worth knowing because it separates <em>durable</em> from <em>visible</em>. The default level guarantees the standby has your write on disk. It doesn't guarantee that a query on the standby can see it yet.</p>`,
         },
         {
           type: "table",
           title: "PostgreSQL synchronous_commit, from fastest to safest",
           headers: ["Setting", "Client hears OK once…", "Survives losing the leader for good?", "Read on the standby sees it?"],
           rows: [
-            ["<code>off</code>", "the commit is recorded in the leader's memory; the WAL flush follows a moment later", "No. Even a crash and restart of the leader can lose the last few commits", "Not guaranteed"],
+            ["<code>off</code>", "the commit is recorded in the leader's memory, and the write-ahead log (WAL) is flushed to disk a moment later", "No. Even a crash and restart of the leader can lose the last few commits", "Not guaranteed"],
             ["<code>local</code>", "the leader has flushed the WAL to its own disk", "No: the standby may not have received it", "Not guaranteed"],
             ["<code style='white-space:nowrap'>remote_write</code>", "the standby has received the WAL and handed it to its operating system", "Yes, unless the standby's OS also crashes before flushing", "Not guaranteed"],
             ["<code>on</code> (default)", "the standby has flushed the WAL to durable storage", "Yes", "Not guaranteed: flushed is not yet applied"],
             ["<code style='white-space:nowrap'>remote_apply</code> (9.6+)", "the standby has applied the commit", "Yes", "Yes"],
           ],
-          note: "Assumes synchronous_standby_names names at least one standby. Without one, local, remote_write and remote_apply all behave like on for the leader alone. Even off never corrupts the database; it can only lose the most recent commits.",
+          note: "This assumes synchronous_standby_names names at least one standby. Without one, local, remote_write and remote_apply all behave like on for the leader alone. Even off never corrupts the database. It can only lose the most recent commits.",
         },
         {
           type: "compare",
@@ -325,21 +329,22 @@ DDIA.registerDeepDive("ch5", {
         },
         {
           type: "text",
-          html: `<p>Two refinements are worth knowing by name. <strong>Chain replication</strong> arranges the replicas in a line: writes enter at the head and flow down the chain, and reads are served by the tail, which only ever holds fully replicated data. It provides strong consistency with good throughput (van Renesse and Schneider, 2004). And <strong>consensus</strong> protocols such as Raft and Paxos (Chapter 9) are, mechanically, single-leader replication of a log in which an entry counts as committed once a <em>majority</em> of nodes have it: quorum-synchronous replication plus a safe way to choose the next leader.</p>`,
+          html: `<p><strong>Chain replication</strong> puts the replicas in a line. Writes start at the head and flow down the chain. The tail serves reads, because it only holds data that has reached every node. This gives strong consistency and good throughput (van Renesse and Schneider, 2004).</p>
+<p><strong>Consensus</strong> protocols such as Raft and Paxos (Chapter 9) use one leader to copy a log. An entry counts as committed once a <em>majority</em> of nodes have it. Think of it as waiting for a quorum to confirm each write, plus a safe way to pick the next leader.</p>`,
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Since the book was written, consensus-replicated logs have become the usual choice for new distributed databases. etcd, CockroachDB, TiKV and YugabyteDB all replicate through Raft, and MongoDB's replica-set protocol has been Raft-like since 3.2. Kafka replaced ZooKeeper with its own Raft quorum (KRaft) for cluster <em>metadata</em>, while partition data still replicates through the in-sync replica set.</p>
-<p>Defaults moved toward durability as well: Kafka 3.0 (2021) made <code>acks=all</code> with idempotence the producer default, and MongoDB 5.0 (2021) made <code>w: majority</code> the default write concern. Asynchronous acknowledgement is increasingly something you opt into, not something you get by accident.</p>`,
+          html: `<p>Since the book was written, consensus-replicated logs have become the usual choice for new distributed databases. etcd, CockroachDB, TiKV and YugabyteDB all replicate through Raft. MongoDB's replica-set protocol has been Raft-like since 3.2. Kafka replaced ZooKeeper with its own Raft quorum, called KRaft, for cluster <em>metadata</em>. Partition data still replicates through the in-sync replica set.</p>
+<p>Defaults moved toward durability as well. Kafka 3.0 (2021) made <code>acks=all</code> with idempotence the producer default. MongoDB 5.0 (2021) made <code>w: majority</code> the default write concern. Asynchronous acknowledgement is increasingly something you opt into, not something you get by accident.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "PostgreSQL", tag: "per-transaction dial", html: "Because <code>synchronous_commit</code> can be set per session or per transaction, one cluster can mix guarantees: a payment transaction waits for <code>remote_apply</code> on the standby while a bulk analytics insert uses <code>local</code>. The standby set itself is <code>FIRST 1 (s1, s2)</code> (the book's semi-sync) or <code>ANY k (…)</code> (quorum commit)." },
-            { org: "MySQL", tag: "silent fallback", html: "After <code>rpl_semi_sync_master_timeout</code> (default 10 seconds) with no replica acknowledgement, the primary keeps committing asynchronously, then returns to semi-sync once a replica catches up. The <code>Rpl_semi_sync_master_status</code> status variable (<code>…_source_status</code> in newer releases) tells you which mode you are actually in; alert on it." },
-            { org: "Apache Kafka", tag: "ISR", html: "Each partition has a leader and followers. The in-sync replica set (ISR) holds the followers that are keeping up; with <code>acks=all</code> a write commits once every ISR member has it, and <code>min.insync.replicas</code> refuses writes if the ISR shrinks too far. Kafka 3.0 made <code>acks=all</code> the producer default." },
-            { org: "Amazon RDS Multi-AZ", tag: "sync standby", html: "Classic Multi-AZ instance deployments replicate synchronously to a standby in a second Availability Zone, which serves no reads and exists to take over. AWS documents failovers as typically completing in one to two minutes." },
+            { org: "PostgreSQL", tag: "per-transaction dial", html: "You can set <code>synchronous_commit</code> per session or per transaction, so one cluster can mix guarantees. A payment transaction can wait for <code>remote_apply</code> on the standby, while a bulk analytics insert uses <code>local</code>. The standby set itself is <code>FIRST 1 (s1, s2)</code>, which is the book's semi-sync, or <code>ANY k (…)</code>, which is quorum commit." },
+            { org: "MySQL", tag: "silent fallback", html: "If no replica acknowledges within <code>rpl_semi_sync_master_timeout</code> (default 10 seconds), the primary keeps committing asynchronously. It returns to semi-sync once a replica catches up. The <code>Rpl_semi_sync_master_status</code> status variable (<code>…_source_status</code> in newer releases) tells you which mode you are actually in. Alert on it." },
+            { org: "Apache Kafka", tag: "ISR", html: "Each partition has a leader and followers. The in-sync replica set (ISR) holds the followers that are keeping up. With <code>acks=all</code>, a write commits once every ISR member has it. <code>min.insync.replicas</code> makes the partition refuse writes if the ISR shrinks too far. Kafka 3.0 made <code>acks=all</code> the producer default." },
+            { org: "Amazon RDS Multi-AZ", tag: "sync standby", html: "Classic Multi-AZ instance deployments replicate synchronously to a standby in a second Availability Zone. That standby serves no reads and exists only to take over. AWS documents failovers as typically completing in one to two minutes." },
           ],
         },
         {
@@ -352,7 +357,7 @@ DDIA.registerDeepDive("ch5", {
             "With an apply-level wait (PostgreSQL <code>remote_apply</code>), reads on that follower see the write.",
           ],
           cons: [
-            "Every write pays the round trip to the slowest follower it waits for: a fraction of a millisecond inside a datacenter, tens to hundreds of milliseconds across continents.",
+            "Every write pays the round trip to the slowest follower it waits for. That is a fraction of a millisecond inside a datacenter, and tens to hundreds of milliseconds across continents.",
             "A dead or slow synchronous follower stalls writes, unless the system re-designates another follower (semi-sync) or quietly gives up (MySQL's timeout).",
             "The more followers you wait for, the likelier one of them is slow right now: tail latency amplification (Chapter 1).",
           ],
@@ -360,8 +365,8 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Expect: <em>"Your primary database dies. How much data can you lose?"</em> A strong answer ties the replication mode to a recovery point objective. With asynchronous replication the answer is "whatever had not shipped yet", bounded by the replication lag. With a synchronous or quorum standby it is zero, paid for with write latency and the risk of stalls.</p>
-<p>Then describe the common production mix: one synchronous (or <code>ANY 1</code> of two) standby in the same region for durability, plus asynchronous replicas elsewhere for reads and disaster recovery. Extra credit for knowing that MySQL's semi-sync silently falls back to asynchronous after a timeout, and that "synchronous" in PostgreSQL means flushed on the standby, not applied, unless you choose <code>remote_apply</code>.</p>`,
+          html: `<p>Expect this question: <em>"Your primary database dies. How much data can you lose?"</em> Interviewers want you to link the replication mode to a recovery point objective, the amount of data you can afford to lose. A good answer goes like this. With asynchronous replication, you can lose whatever had not shipped yet, bounded by the replication lag. With a synchronous or quorum standby, you lose nothing. You pay for that with write latency and the risk of stalls.</p>
+<p>Then describe the common production mix. Keep one synchronous standby (or <code>ANY 1</code> of two) in the same region for durability. Add asynchronous replicas elsewhere for reads and disaster recovery. For extra credit, mention that MySQL's semi-sync silently falls back to asynchronous after a timeout. Also mention that "synchronous" in PostgreSQL means flushed on the standby, not applied, unless you choose <code>remote_apply</code>.</p>`,
         },
         {
           type: "quiz",
@@ -373,7 +378,7 @@ DDIA.registerDeepDive("ch5", {
             "Promote F2 to leader",
           ],
           answer: 1,
-          explain: "Semi-sync promises two up-to-date copies without depending on one particular follower, so another follower takes over the synchronous role. A is fully synchronous behaviour: one sick node halts everything. C is tempting because it is what MySQL's semi-sync actually does after its timeout (it degrades to asynchronous), which is exactly why that setting bounds latency rather than guaranteeing durability. D confuses a follower's problem with the leader's: promotion is failover, and the leader is healthy.",
+          explain: "Semi-sync promises two up-to-date copies without depending on one particular follower, so another follower takes over the synchronous role. A describes fully synchronous behaviour, where one sick node halts everything. C is tempting because it's what MySQL's semi-sync actually does after its timeout. It degrades to asynchronous, which is why that setting bounds latency rather than guaranteeing durability. D confuses a follower's problem with the leader's. Promotion is failover, and the leader here is healthy.",
         },
       ],
     },
@@ -384,29 +389,30 @@ DDIA.registerDeepDive("ch5", {
       kicker: "Operations",
       concepts: ["new-follower-setup", "catch-up-recovery", "failover", "split-brain"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Machines go down, but changes keep coming, so a replacement needs a copy plus every change made since that copy. If the machine in charge dies, pick a new one and make sure the old one can't accept changes if it comes back.</p>` },
         {
           type: "problem",
-          html: `<p>Nodes go down all the time: disks fail, kernels panic, and every security patch means a reboot. You want to add, restart and replace replicas without ever stopping the database. Copying the data files to a new machine doesn't work while writes are flowing (the copy is torn across time), and locking the database for the hours a copy takes is just downtime by another name.</p>
-<p>Follower restarts turn out to be routine. The hard case is the leader. When it dies, something must notice, pick a successor and redirect every client, and each step has a sharp edge: the successor may be missing writes, the old leader may come back still convinced it is in charge, and an over-eager timeout can set all of this off during a mere load spike.</p>`,
+          html: `<p>Nodes go down all the time. Disks fail, kernels panic, and every security patch means a reboot. You want to add, restart and replace replicas without ever stopping the database. Copying the data files to a new machine doesn't work while writes are flowing, because the copy is torn across time. And locking the database for the hours a copy takes is just downtime by another name.</p>
+<p>Follower restarts turn out to be routine. The hard case is the leader. When it dies, something must notice, pick a successor and redirect every client. Each step has a sharp edge. The successor may be missing writes. The old leader may come back still convinced it is in charge. And an over-eager timeout can set all of this off during a mere load spike.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Everything hinges on <strong>log positions</strong>. A snapshot tied to a position bootstraps a new follower; a remembered position lets a restarted follower catch up; and the leader's unreplicated tail beyond the followers' positions is exactly what a failover can lose.</p>`,
+          html: `<p>Everything hinges on <strong>log positions</strong>. A snapshot tied to a position bootstraps a new follower. A remembered position lets a restarted follower catch up. And whatever sits in the leader's log beyond the followers' positions, its unreplicated tail, is exactly what a failover can lose.</p>`,
         },
         {
           type: "steps",
           title: "Adding a follower without downtime",
           items: [
-            "<strong>Take a consistent snapshot</strong> of the leader without locking it. Most databases already do this for backups: <code>pg_basebackup</code> for PostgreSQL; Percona XtraBackup or the CLONE plugin (8.0.17+) for MySQL.",
-            "<strong>Record the exact log position</strong> the snapshot corresponds to: a log sequence number (LSN) in PostgreSQL, binlog coordinates or a GTID set in MySQL. Every change up to that point is in the snapshot; nothing after it is.",
+            "<strong>Take a consistent snapshot</strong> of the leader without locking it. Most databases already do this for backups. PostgreSQL has <code>pg_basebackup</code>. For MySQL, use Percona XtraBackup or the CLONE plugin (8.0.17+).",
+            "<strong>Record the exact log position</strong> the snapshot corresponds to. In PostgreSQL that's a log sequence number (LSN). In MySQL it's binlog coordinates or a GTID set. Every change up to that point is in the snapshot, and nothing after it is.",
             "<strong>Copy the snapshot</strong> to the new follower's machine. For a large database this can take hours, and the leader keeps accepting writes the whole time.",
-            "<strong>Request every change since that position</strong> and apply the backlog. Once the backlog is gone the follower has <strong>caught up</strong> and streams new changes like any other follower.",
+            "<strong>Request every change since that position</strong> and apply the backlog. Once the backlog is gone, the follower has <strong>caught up</strong> and streams new changes like any other follower.",
           ],
         },
         {
           type: "diagram",
           title: "Bootstrapping a follower: snapshot plus log",
-          caption: "The snapshot's log position splits history in two. Everything up to 5000 arrives as copied files; everything after 5000 arrives by replaying the leader's log. If the leader has already discarded entry 5001 by the time the copy finishes, the follower can never catch up and you have to start over.",
+          caption: "The snapshot's log position splits history in two. Everything up to 5000 arrives as copied files. Everything after 5000 arrives by replaying the leader's log. If the leader has already discarded entry 5001 by the time the copy finishes, the follower can never catch up and you have to start over.",
           svg: `<style>.ch5d-n{display:none!important}@media (max-width:600px){.ch5d-w{display:none!important}.ch5d-n{display:block!important}}</style>
 <svg class="ch5d-w" viewBox="0 0 640 200" role="img" aria-label="A new follower is built from a snapshot at log position 5000 and then replays entries 5001 onward">
 <defs>
@@ -485,55 +491,60 @@ DDIA.registerDeepDive("ch5", {
         },
         {
           type: "text",
-          html: `<p>Step 4 hides a requirement: the leader must still <strong>have</strong> every log entry since the snapshot's position. Logs are not kept forever, or they would fill the disk. If copying the snapshot takes six hours and the leader keeps only one hour of log, the new follower can never catch up and you start again.</p>
+          html: `<p>Step 4 hides a requirement: the leader must still <strong>have</strong> every log entry since the snapshot's position. Logs aren't kept forever, or they would fill the disk. Say copying the snapshot takes six hours and the leader keeps only one hour of log. Then the new follower can never catch up, and you start again.</p>
 <h3>Follower failure: catch-up recovery</h3>
-<p>The same requirement governs ordinary follower failures. Each follower keeps, on its own disk, the changes it has received and the position up to which it has applied them. When it restarts after a crash, a patch reboot or a network outage, it connects to the leader, asks for everything after that position, applies the backlog and resumes streaming. This <strong>catch-up recovery</strong> is why follower restarts are routine: as long as the leader still holds the missing stretch of log, nothing special is needed. (Try it in the simulation in the previous section: crash a follower, write a few times, then revive it.)</p>
-<p>Databases differ in how they make sure that stretch of log still exists. PostgreSQL's <strong>replication slots</strong> (9.4) make the primary keep WAL until each registered replica has consumed it. The danger is that a replica which disappears pins WAL on the primary until its disk fills; PostgreSQL 13 added <code>max_slot_wal_keep_size</code> to cap that. Without slots, <code>wal_keep_size</code> (<code>wal_keep_segments</code> before 13) keeps a fixed amount. MongoDB's oplog is a fixed-size capped collection: a secondary that is offline for longer than the oplog window "falls off the oplog" and needs a full resync.</p>
-<p>GitLab's January 2017 outage started exactly here. Under unusually high load (partly from spam), a PostgreSQL secondary fell so far behind that the WAL it needed had already been removed from the primary, so engineers had to re-seed it from scratch with <code>pg_basebackup</code>. In the middle of that work, the primary's data directory was deleted by mistake.</p>`,
+<p>The same requirement governs ordinary follower failures. Each follower keeps two things on its own disk: the changes it has received, and the position up to which it has applied them. When it restarts after a crash, a patch reboot or a network outage, it connects to the leader and asks for everything after that position. It applies the backlog and resumes streaming. This <strong>catch-up recovery</strong> is why follower restarts are routine. As long as the leader still holds the missing stretch of log, nothing special is needed. You can try it in the simulation in the previous section: crash a follower, write a few times, then revive it.</p>
+<p>Databases differ in how they make sure that stretch of log still exists.</p>
+<p>PostgreSQL 9.4 added <strong>replication slots</strong>. A slot makes the primary keep its write-ahead log (WAL) until each registered replica has consumed it. The danger is that a replica that disappears pins WAL on the primary until its disk fills. PostgreSQL 13 added <code>max_slot_wal_keep_size</code> to cap that. Without slots, <code>wal_keep_size</code> (<code>wal_keep_segments</code> before 13) keeps a fixed amount.</p>
+<p>MongoDB's oplog is a fixed-size capped collection. A secondary that is offline for longer than the oplog window "falls off the oplog" and needs a full resync.</p>
+<p>GitLab's January 2017 outage started exactly here. Under unusually high load, partly from spam, a PostgreSQL secondary fell so far behind that the WAL it needed had already been removed from the primary. Engineers had to re-seed it from scratch with <code>pg_basebackup</code>. In the middle of that work, the primary's data directory was deleted by mistake.</p>`,
         },
         {
           type: "callout",
           tone: "tip",
           title: "Rule of thumb: size the log for your worst day",
-          html: `<p>Keep enough log to cover the longest follower outage you want to recover from without a re-seed, plus the time a full re-seed takes, and alert on it. PostgreSQL's <code>pg_replication_slots</code> view shows which slots are holding WAL back; MongoDB's <code>rs.printReplicationInfo()</code> reports the oplog window. A forgotten slot belonging to a decommissioned replica is a classic way to fill a primary's disk.</p>`,
+          html: `<p>Keep enough log to cover the longest follower outage you want to recover from without a re-seed, plus the time a full re-seed takes. Then alert on it. PostgreSQL's <code>pg_replication_slots</code> view shows which slots are holding WAL back. MongoDB's <code>rs.printReplicationInfo()</code> reports the oplog window. A forgotten slot belonging to a decommissioned replica is a classic way to fill a primary's disk.</p>`,
         },
         {
           type: "text",
           html: `<h3>Leader failure: failover</h3>
-<p>Losing the leader is harder. A follower must be promoted to leader, clients must send their writes to it, and the remaining followers must start consuming its log. This is <strong>failover</strong>. An administrator can do it by hand, or the system can do it automatically in three steps:</p>
+<p>Losing the leader is harder: one follower has to take over as leader. Clients send their writes to it, and the other followers read from its log. This is <strong>failover</strong>, and an administrator can do it by hand. An automatic failover follows three steps:</p>
 <ol>
-<li><strong>Decide that the leader has failed.</strong> Nothing can reliably tell a crashed leader from a paused or unreachable one, so systems use a timeout: nodes exchange heartbeats, and a leader that stays silent for, say, 30 seconds (the book's example; MongoDB's default election timeout is 10 seconds) is presumed dead.</li>
-<li><strong>Choose a new leader.</strong> Either the remaining replicas elect one, or a previously chosen controller node appoints one. The best candidate is the replica with the most up-to-date data, which minimizes loss. Getting every node to agree on that choice is a consensus problem (Chapter 9).</li>
+<li><strong>Decide that the leader has failed.</strong> Nothing can reliably tell a crashed leader from a paused or unreachable one, so systems use a timeout. Nodes exchange heartbeats and treat a leader as dead if it stays silent past the timeout. The book uses 30 seconds as an example. MongoDB's default election timeout is 10 seconds.</li>
+<li><strong>Choose a new leader.</strong> Either the remaining replicas elect one, or a previously chosen controller node appoints one. The best candidate is the replica with the most up-to-date data, because that minimizes loss. Getting every node to agree on that choice is a consensus problem (Chapter 9).</li>
 <li><strong>Reconfigure the system.</strong> Clients must send writes to the new leader, and if the old leader comes back it has to accept that it is now a follower.</li>
 </ol>
 <p>Every step has a sharp edge:</p>
 <ul>
-<li><strong>The unreplicated tail is lost.</strong> With asynchronous replication the new leader may lack the old leader's last few writes. If the old leader rejoins, those writes conflict with what the new leader has done since, and the usual answer is to discard them. Writes the client was told were durable silently disappear.</li>
-<li><strong>Discarding is dangerous when anything outside the database saw those writes.</strong> In a 2012 GitHub incident, an out-of-date MySQL follower was promoted. Its auto-increment counter lagged the old leader's, so it handed out primary keys the old leader had already used. Those keys were also used in Redis, the two stores disagreed, and some private data was shown to the wrong users.</li>
-<li><strong>Split brain.</strong> Two nodes can both believe they are the leader, typically because the old one was cut off rather than dead. If both accept writes and nothing merges them, data is lost or corrupted. Some systems have a safety catch that shuts one node down when two leaders are detected, known as <strong>STONITH</strong> ("shoot the other node in the head"), but a carelessly designed mechanism can shut down both.</li>
-<li><strong>The timeout is a dilemma.</strong> Too long, and every real failure means more seconds of failed writes. Too short, and a load spike or network glitch that merely delays heartbeats triggers a failover nobody needed, piling reconnections and resynchronization onto a system that was already struggling.</li>
+<li><strong>The unreplicated tail is lost.</strong> With asynchronous replication the new leader may lack the old leader's last few writes. If the old leader rejoins, those writes conflict with what the new leader has done since. The usual answer is to discard them. Writes the client was told were durable silently disappear.</li>
+<li><strong>Discarding is dangerous when anything outside the database saw those writes.</strong> In a 2012 GitHub incident, an out-of-date MySQL follower was promoted. Its auto-increment counter lagged the old leader's, so it handed out primary keys the old leader had already used. Those keys were also used in Redis. The two stores disagreed, and some private data was shown to the wrong users.</li>
+<li><strong>Split brain.</strong> Two nodes can both believe they are the leader, typically because the old one was cut off rather than dead. If both accept writes and nothing merges them, data is lost or corrupted. Some systems have a safety catch that shuts one node down when two leaders are detected. It is known as <strong>STONITH</strong> ("shoot the other node in the head"). But a carelessly designed mechanism can shut down both.</li>
+<li><strong>The timeout is a dilemma.</strong> Too long, and every real failure means more seconds of failed writes. Too short, and a load spike or network glitch that merely delays heartbeats triggers a failover nobody needed. That piles reconnections and resynchronization onto a system that was already struggling.</li>
 </ul>
-<p>The simulation below plays three failure stories step by step. <em>Lost writes</em> shows the unreplicated tail disappearing, <em>Reused IDs</em> is a simplified reconstruction of the GitHub incident, and <em>Split brain</em> shows two leaders accepting writes at once. The first and third stories have a toggle that switches on the defence: a synchronous follower, or fencing.</p>`,
+<p>The simulation below plays three failure stories step by step. <em>Lost writes</em> shows the unreplicated tail disappearing. <em>Reused IDs</em> is a simplified reconstruction of the GitHub incident. <em>Split brain</em> shows two leaders accepting writes at once. The first and third stories have a toggle that switches on the defence: a synchronous follower, or fencing.</p>`,
         },
         {
           type: "viz",
           id: "ch5/failover",
           title: "When failover goes wrong",
-          caption: "Pick a story and press Play. Run Lost writes and Split brain twice, with the toggle off and then on (Reused IDs has no defence to switch on). Notice that in Lost writes the new leader reuses #42 for a different write, that in Reused IDs nothing inside the database looks wrong, and that in Split brain the Leaders counter reaches 2 unless fencing is on.",
+          caption: "Pick a story and press Play. Run Lost writes and Split brain twice, with the toggle off and then on. Reused IDs has no defence to switch on. Notice three things. In Lost writes, the new leader reuses #42 for a different write. In Reused IDs, nothing inside the database looks wrong. In Split brain, the Leaders counter reaches 2 unless fencing is on.",
         },
         {
           type: "text",
-          html: `<p>In all three stories the database followed its own rules perfectly. <em>Lost writes</em> lost data because an asynchronous acknowledgement promises less than clients assume; the synchronous follower fixed it by paying a round trip on every write. <em>Reused IDs</em> shows that throwing away writes is never a purely local act: anything that copied an ID, sent an email or charged a card is now out of step with the rewritten history. <em>Split brain</em> shows that a timeout cannot distinguish "dead" from "unreachable", so the old leader has to be actively stopped, not merely presumed gone.</p>
+          html: `<p>In all three stories the database followed its own rules perfectly.</p>
+<p><em>Lost writes</em> lost data because an asynchronous acknowledgement promises less than clients assume. The synchronous follower fixed it, by paying a round trip on every write.</p>
+<p><em>Reused IDs</em> shows that throwing away writes is never a purely local act. Anything that copied an ID, sent an email or charged a card is now out of step with the rewritten history.</p>
+<p><em>Split brain</em> shows that a timeout cannot tell "dead" from "unreachable". So the old leader has to be actively stopped, not merely presumed gone.</p>
 <p>Because of these risks, some operations teams prefer to fail over by hand even when their software can do it automatically. A human can check how far behind each follower is, and whether the old leader is really dead, before choosing. The cost is minutes of write downtime while someone is paged.</p>
-<p>None of these problems belongs to one product. Any system spread across machines has to live with crashes and unreliable networks, and has to trade consistency and durability against availability and latency. Chapter 8 explains why a timeout can never tell slow from dead and how <a href="#/ch8/learn/fencing-tokens">fencing tokens</a> stop a deposed leader from doing damage; Chapter 9 shows how <a href="#/ch9/learn/consensus">consensus makes leader election safe</a>.</p>`,
+<p>None of these problems belongs to one product. Any system spread across machines has to live with crashes and unreliable networks. It also has to trade consistency and durability against availability and latency. Chapter 8 explains why a timeout can never tell slow from dead, and how <a href="#/ch8/learn/fencing-tokens">fencing tokens</a> stop a deposed leader from doing damage. Chapter 9 shows how <a href="#/ch9/learn/consensus">consensus makes leader election safe</a>.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "GitHub", year: "2012", tag: "reused keys", html: "The incident behind the <em>Reused IDs</em> story above. Inside MySQL the promotion looked clean: the new leader simply handed out keys it believed were unused. The damage lived <em>between</em> systems, because Redis already held data under those keys, and some private data reached the wrong users (as described in DDIA, citing GitHub's write-up)." },
-            { org: "GitHub", year: "2018", tag: "cross-region failover", html: "A 43-second loss of connectivity between the US East Coast network hub and the primary East Coast data center led Orchestrator to promote West Coast database primaries. Both sides then held writes the other lacked, and GitHub accepted 24 hours 11 minutes of degraded service to reconcile them without losing data." },
-            { org: "MongoDB and Kafka", tag: "discarded writes", html: "MongoDB <em>rolls back</em> writes that a former primary accepted but never replicated to a majority, saving them to rollback files when it rejoins; writes acknowledged with <code>w: majority</code> are not rolled back. Kafka's <code>unclean.leader.election.enable</code> (default false since 0.11) decides whether an out-of-sync replica may become leader: an explicit choice between availability and losing committed messages." },
-            { org: "Elasticsearch", year: "2019", tag: "split brain", html: "Before 7.0, clusters had to set <code>discovery.zen.<wbr>minimum_master_nodes</code> to a majority of master-eligible nodes; get it wrong and a partition could elect two masters. Version 7.0 replaced this with a new cluster-coordination layer that manages the voting quorum automatically." },
+            { org: "GitHub", year: "2012", tag: "reused keys", html: "In the incident behind <em>Reused IDs</em>, the promotion looked clean inside MySQL: the new leader handed out keys it believed were unused. The damage was <em>between</em> systems. Redis already held data under those keys, so some private data reached the wrong users, as DDIA recounts from GitHub's write-up." },
+            { org: "GitHub", year: "2018", tag: "cross-region failover", html: "The US East Coast network hub lost connectivity to the primary East Coast data center for 43 seconds. That led Orchestrator to promote West Coast database primaries. Both sides then held writes the other lacked. GitHub accepted 24 hours 11 minutes of degraded service to reconcile them without losing data." },
+            { org: "MongoDB and Kafka", tag: "discarded writes", html: "MongoDB <em>rolls back</em> writes that a former primary accepted but never replicated to a majority. When that node rejoins, it saves them to rollback files. Writes acknowledged with <code>w: majority</code> are not rolled back. Kafka's <code>unclean.leader.election.enable</code> (default false since 0.11) decides whether an out-of-sync replica may become leader. It's an explicit choice between availability and losing committed messages." },
+            { org: "Elasticsearch", year: "2019", tag: "split brain", html: "Before 7.0, clusters had to set <code>discovery.zen.<wbr>minimum_master_nodes</code> to a majority of master-eligible nodes. If you got it wrong, a partition could elect two masters. Version 7.0 replaced this with a new cluster-coordination layer that manages the voting quorum automatically." },
           ],
         },
         {
@@ -541,8 +552,8 @@ DDIA.registerDeepDive("ch5", {
           tone: "modern",
           html: `<p>Failover has been hardened a great deal since the book. The common recipe today:</p>
 <ul>
-<li><strong>Elect through a majority, with terms.</strong> Raft-based databases, MongoDB replica sets, Patroni for PostgreSQL (which elects the primary through a distributed configuration store such as etcd, Consul, ZooKeeper or Kubernetes) and GitHub's Orchestrator (which can run Raft among its own nodes) all require a majority to agree, so two leaders cannot win the same term.</li>
-<li><strong>Commit on a majority.</strong> A write acknowledged by a majority is on at least one member of every future majority, so a correctly elected new leader always has it.</li>
+<li><strong>Elect through a majority, with terms.</strong> Raft-based databases, MongoDB replica sets, Patroni for PostgreSQL and GitHub's Orchestrator all require a majority to agree, so two leaders cannot win the same term. Patroni elects the primary through a distributed configuration store such as etcd, Consul, ZooKeeper or Kubernetes. Orchestrator can run Raft among its own nodes.</li>
+<li><strong>Commit on a majority.</strong> A write acknowledged by a majority is on at least one member of every future majority. So a correctly elected new leader always has it.</li>
 <li><strong>Refuse risky promotions.</strong> Patroni's <code>maximum_lag_on_failover</code> stops a replica that is too far behind from being promoted, choosing a longer outage over lost data.</li>
 <li><strong>Rejoin cleanly.</strong> <code>pg_rewind</code> (PostgreSQL 9.5+) turns a diverged former primary back into a follower without a full re-copy.</li>
 </ul>
@@ -567,8 +578,8 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"What happens when the leader dies?" is the standard follow-up to any single-leader design. Walk the three steps (detect by timeout, elect the most up-to-date replica, redirect clients), then volunteer the dangers: lost asynchronous writes, outside systems out of step, split brain, and the timeout dilemma.</p>
-<p>Interviewers then probe. <em>How do you prevent split brain?</em> Elect through a majority so two leaders cannot both win, and fence the old one so it cannot act on a stale belief: STONITH, or epoch numbers that storage and downstream services check (fencing tokens). <em>How do you avoid losing writes?</em> Make at least one follower synchronous or commit on a majority, and refuse to promote replicas that lag beyond a threshold. Weak answers stop at "a follower takes over".</p>`,
+          html: `<p>"What happens when the leader dies?" is the standard follow-up to any single-leader design. Interviewers want to see that you know the three steps and the dangers. A good answer goes like this. Walk through the three steps: detect the failure by timeout, elect the most up-to-date replica, and redirect clients. Then volunteer the dangers: lost asynchronous writes, outside systems out of step, split brain and the timeout dilemma.</p>
+<p>Interviewers then probe. <em>How do you prevent split brain?</em> Elect through a majority, so two leaders cannot both win. Then fence the old leader so it cannot act on a stale belief. You can use STONITH, or epoch numbers that storage and downstream services check, which are fencing tokens. <em>How do you avoid losing writes?</em> Make at least one follower synchronous, or commit on a majority. Also refuse to promote replicas that lag beyond a threshold. Weak answers stop at "a follower takes over".</p>`,
         },
         {
           type: "quiz",
@@ -580,7 +591,7 @@ DDIA.registerDeepDive("ch5", {
             "Split brain becomes impossible because failures are detected sooner",
           ],
           answer: 1,
-          explain: "A slow leader is not a dead leader, but a timeout cannot tell the difference. Promoting a new leader under load forces clients to reconnect and followers to resynchronize, making things worse, and any unreplicated writes on the old leader are at risk. A is the tempting answer if you equate 'slow to respond' with 'failing'. D has it backwards: an aggressive timeout makes it more likely that a still-alive leader is replaced, which is exactly how split brain starts.",
+          explain: "A slow leader is not a dead leader, but a timeout can't tell the difference. Promoting a new leader under load forces clients to reconnect and followers to resynchronize. That makes things worse, and any unreplicated writes on the old leader are at risk. A is the tempting answer if you equate 'slow to respond' with 'failing'. D has it backwards. An aggressive timeout makes it more likely that a still-alive leader is replaced, and that is exactly how split brain starts.",
         },
       ],
     },
@@ -591,20 +602,21 @@ DDIA.registerDeepDive("ch5", {
       kicker: "Mechanism",
       concepts: ["replication-log-types", "logical-replication"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>To keep a copy up to date, you could send it the commands you ran or the exact bytes that changed on disk. Send what changed in each row instead, and the other machine only needs to understand how the table is laid out.</p>` },
         {
           type: "problem",
-          html: `<p>"Ship the changes to the followers" sounds obvious until you have to pick a format. Ship the SQL statements? Then <code>NOW()</code>, <code>RAND()</code> and <code>UUID()</code> produce different values on each replica, an <code>UPDATE</code> that depends on existing rows must run in exactly the same order everywhere, and triggers fire their own side effects. Ship the storage engine's own write-ahead log? Then every follower must run a byte-compatible storage engine, which means the same major database version, so you cannot upgrade without downtime.</p>
+          html: `<p>"Ship the changes to the followers" sounds obvious until you have to pick a format. Ship the SQL statements? Then <code>NOW()</code>, <code>RAND()</code> and <code>UUID()</code> produce different values on each replica. An <code>UPDATE</code> that depends on existing rows must run in exactly the same order everywhere. And triggers fire their own side effects. Ship the storage engine's own write-ahead log instead? Then every follower must run a byte-compatible storage engine. In practice that means the same major database version, so you can't upgrade without downtime.</p>
 <p>Every choice of format couples the follower to something on the leader. The question is what you are willing to be coupled to.</p>`,
         },
         {
           type: "idea",
-          html: `<p>The replication log is an <strong>interface</strong> between leader and follower. The lower its level, the more exact the replay but the tighter the coupling. A <strong>logical, row-based log</strong> hits the sweet spot, and doubles as a change feed that other systems can consume.</p>`,
+          html: `<p>The replication log is an <strong>interface</strong> between leader and follower. The lower its level, the more exact the replay, but the tighter the coupling. A <strong>logical, row-based log</strong> hits the sweet spot. It also doubles as a change feed that other systems can consume.</p>`,
         },
         {
           type: "compare",
           title: "One change (user 42 logs in), four ways to ship it",
           items: [
-            { title: "Statement", tone: "warn", html: "<code>UPDATE users SET last_login = NOW() WHERE id = 42</code><br><br><strong>Coupled to:</strong> every replica evaluating the statement identically: same function results, same row order, same triggers." },
+            { title: "Statement", tone: "warn", html: "<code>UPDATE users SET last_login = NOW() WHERE id = 42</code><br><br><strong>Coupled to:</strong> every replica evaluating the statement identically, with the same function results, the same row order and the same triggers." },
             { title: "Physical WAL", tone: "warn", html: "<code>rel 16384 · block 917 · offset 112: 8 bytes 00 1f a3 …</code> (illustrative)<br><br><strong>Coupled to:</strong> the on-disk page format, which in practice means the same major version on both sides." },
             { title: "Logical row", tone: "ok", html: "<code>UPDATE users key(id=42) SET last_login = '2017-03-01 10:00:00.123'</code><br><br><strong>Coupled to:</strong> only the table's schema. Other programs can read it too." },
             { title: "Trigger-based", tone: "info", html: "<code>INSERT INTO change_log(tbl, pk, payload) VALUES ('users', 42, …)</code><br><br><strong>Coupled to:</strong> your own trigger code and the process that ships the table. Maximum flexibility, maximum overhead." },
@@ -613,17 +625,17 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "text",
           html: `<h3>Statement-based replication</h3>
-<p>The simplest scheme: the leader logs every write <em>statement</em> it executes (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>), and each follower runs the same SQL as if a client had sent it. The log is compact and readable. But replay is only correct if every replica gets the same result from the same statement, and three things break that:</p>
+<p>This is the simplest scheme. The leader logs every write <em>statement</em> it executes (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>), and each follower runs the same SQL as if a client had sent it. The log is compact and readable. But replay is only correct if every replica gets the same result from the same statement. Three things break that:</p>
 <ul>
-<li><strong>Nondeterministic functions.</strong> <code>NOW()</code> returns a different time on each replica, <code>RAND()</code> a different number, <code>UUID()</code> a different ID.</li>
-<li><strong>Order-dependent statements.</strong> An <code>UPDATE … WHERE</code> that depends on existing rows, or an <code>INSERT</code> that takes the next auto-increment value, must run in exactly the same order on every replica. That limits how many transactions can execute concurrently.</li>
+<li><strong>Nondeterministic functions.</strong> Without special handling, replicas can get different times from <code>NOW()</code>, numbers from <code>RAND()</code> and IDs from <code>UUID()</code>.</li>
+<li><strong>Order-dependent statements.</strong> An <code>UPDATE … WHERE</code> that depends on existing rows must run in exactly the same order on every replica. So must an <code>INSERT</code> that takes the next auto-increment value. That limits how many transactions can execute concurrently.</li>
 <li><strong>Side effects.</strong> Triggers, stored procedures and user-defined functions may do different things on each replica unless they are perfectly deterministic.</li>
 </ul>
-<p>The leader can patch some of this by substituting fixed values when it logs a statement. MySQL, for instance, records each statement's timestamp, so <code>NOW()</code> replays identically. Statements it cannot fix, such as those calling <code>UUID()</code> or <code>SYSDATE()</code>, or <code>UPDATE … LIMIT</code> without <code>ORDER BY</code>, are classified as <em>unsafe</em>.</p>
-<p>MySQL replicated statements exclusively until 5.1 added row-based logging; <code>MIXED</code> mode logs statements but switches to row format for unsafe ones, and row format became the default in 5.7.7. Statement shipping still works where determinism is enforced by design: VoltDB replicates statements safely because it requires transactions to be deterministic.</p>
+<p>The leader can patch some of this by substituting fixed values when it logs a statement. MySQL, for instance, records each statement's timestamp, so <code>NOW()</code> replays identically. Other statements it can't fix are classified as <em>unsafe</em>. Examples are statements that call <code>UUID()</code> or <code>SYSDATE()</code>, and <code>UPDATE … LIMIT</code> without <code>ORDER BY</code>.</p>
+<p>MySQL replicated statements exclusively until 5.1 added row-based logging. <code>MIXED</code> mode logs statements but switches to row format for unsafe ones. Row format became the default in 5.7.7. Statement shipping still works where determinism is enforced by design. VoltDB replicates statements safely because it requires transactions to be deterministic.</p>
 <h3>Write-ahead log shipping</h3>
-<p><a href="#/ch3/learn/write-ahead-log">Chapter 3</a> showed that storage engines already keep a log. A B-tree writes every modification to a write-ahead log (WAL) before touching its pages, and in a log-structured engine the log <em>is</em> the main storage. That log contains everything needed to rebuild the data, so the leader can simply send it to the followers, which then build exactly the same files. PostgreSQL streaming replication and Oracle work this way.</p>
-<p>The catch is that the WAL describes changes at the lowest level: which bytes changed in which disk block. That ties replication to the storage engine's on-disk format. If a new database version changes the format, leader and followers cannot run different versions, so the classic zero-downtime upgrade (upgrade the followers first, then fail over to one of them) is impossible. A PostgreSQL streaming standby must run the same major version as its primary.</p>`,
+<p><a href="#/ch3/learn/write-ahead-log">Chapter 3</a> showed that storage engines already keep a log. A B-tree writes every modification to a write-ahead log (WAL) before touching its pages. In a log-structured engine, the log <em>is</em> the main storage. That log contains everything needed to rebuild the data. So the leader can simply send it to the followers, which then build exactly the same files. PostgreSQL streaming replication and Oracle work this way.</p>
+<p>The catch is that the WAL describes changes at the lowest level: which bytes changed in which disk block. That ties replication to the storage engine's on-disk format. If a new database version changes the format, leader and followers can't run different versions. That rules out the classic zero-downtime upgrade, where you upgrade the followers first and then fail over to one of them. A PostgreSQL streaming standby must run the same major version as its primary.</p>`,
         },
         {
           type: "diagram",
@@ -687,18 +699,21 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "text",
           html: `<h3>Logical (row-based) log</h3>
-<p>The way out of the coupling is to use a different log format for replication than for storage: a <strong>logical log</strong> that describes changes at the granularity of rows.</p>
+<p>The way out of the coupling is to use a different log format for replication than for storage. That is a <strong>logical log</strong>, which describes changes row by row. It records:</p>
 <ul>
 <li>An inserted row: the new values of all its columns.</li>
-<li>A deleted row: enough to identify it, normally the primary key (or, for a table without one, the old values of all columns).</li>
+<li>A deleted row: enough to identify it. That is normally the primary key, or the old values of all columns for a table without one.</li>
 <li>An updated row: its identity plus the new values of all columns, or just the changed ones.</li>
 </ul>
 <p>A transaction that touches several rows becomes several such records followed by one marking the commit. MySQL's binlog in <code>ROW</code> format is the textbook example.</p>
-<p>Because it says nothing about pages or bytes, a logical log decouples the follower from the leader's internals: they can run different versions, or even different storage engines. It is also easy for <em>other</em> programs to parse, so you can stream a database's changes into a data warehouse, a search index or a cache. That technique is <strong>change data capture</strong> (Chapter 11); Debezium, for example, reads the MySQL binlog and PostgreSQL's logical decoding stream. PostgreSQL added logical decoding in 9.4 and built-in publish/subscribe logical replication in 10, and teams routinely use it for major-version upgrades with near-zero downtime: replicate into a server running the new version, let it catch up, then switch traffic over.</p>
-<p>MongoDB's oplog is a logical log with an extra property: its entries are <strong>idempotent</strong>. An <code>$inc</code> on the primary is recorded as a <code>$set</code> of the resulting value, so a secondary that applies the same entry twice, say after a crash in the middle of a batch, still ends up in the right state.</p>
-<p>Logical logs have costs worth naming in an interview. One <code>UPDATE</code> that touches a million rows becomes a million log records. Tables need a primary key, or the log must carry full old-row images (PostgreSQL's <code>REPLICA IDENTITY FULL</code>). And PostgreSQL's built-in logical replication does not replicate schema changes (DDL): you apply them to subscribers yourself, which makes evolving the change stream's schema a Chapter 4 problem.</p>
+<p>A logical log says nothing about pages or bytes, so it decouples the follower from the leader's internals. Leader and follower can run different versions, or even different storage engines.</p>
+<p>It is also easy for <em>other</em> programs to parse. That means you can stream a database's changes into a data warehouse, a search index or a cache. This technique is <strong>change data capture</strong> (Chapter 11). Debezium, for example, reads the MySQL binlog and PostgreSQL's logical decoding stream.</p>
+<p>PostgreSQL added logical decoding in 9.4 and built-in publish/subscribe logical replication in 10. Teams routinely use it for major-version upgrades with near-zero downtime. They replicate into a server running the new version, let it catch up, then switch traffic over.</p>
+<p>MongoDB's oplog is a logical log with an extra property: its entries are <strong>idempotent</strong>, meaning applying one twice gives the same result as applying it once. An <code>$inc</code> on the primary is recorded as a <code>$set</code> of the resulting value. So a secondary that applies the same entry twice, say after a crash in the middle of a batch, still ends up in the right state.</p>
+<p>Logical logs have costs worth naming in an interview. One <code>UPDATE</code> that touches a million rows becomes a million log records. Tables need a primary key, or the log must carry full old-row images (PostgreSQL's <code>REPLICA IDENTITY FULL</code>). And PostgreSQL's built-in logical replication doesn't replicate schema changes (DDL). You apply them to subscribers yourself, which makes evolving the change stream's schema a Chapter 4 problem.</p>
 <h3>Trigger-based replication</h3>
-<p>Everything so far is done by the database itself. Sometimes you need more control: replicate only some tables or rows, replicate between different database products, or apply custom conflict-resolution logic. Then replication moves up into the application layer. Some tools read the database's log directly (Oracle GoldenGate can expose data changes to an application this way). Others use <strong>triggers</strong>: custom code that runs on every write and records the change in a separate table, from which an external process reads, transforms and applies it elsewhere. Databus for Oracle and Bucardo for PostgreSQL work like this. The flexibility costs more overhead than built-in replication, and such setups are more prone to bugs and odd limitations.</p>`,
+<p>Everything so far is done by the database itself. Sometimes you need more control. You may want to replicate only some tables or rows, replicate between different database products, or apply custom conflict-resolution logic. Then replication moves up into the application layer.</p>
+<p>Some tools read the database's log directly. Oracle GoldenGate can expose data changes to an application this way. Others use <strong>triggers</strong>, which are custom code that runs on every write and records the change in a separate table. An external process reads that table, transforms the changes and applies them elsewhere. Databus for Oracle and Bucardo for PostgreSQL work like this. The flexibility costs more overhead than built-in replication, and such setups are more prone to bugs and odd limitations.</p>`,
         },
         {
           type: "table",
@@ -715,16 +730,16 @@ DDIA.registerDeepDive("ch5", {
           type: "realworld",
           items: [
             { org: "MySQL", tag: "statement → row", html: "Row-based binary logging arrived in MySQL 5.1, and <code>binlog_format=ROW</code> became the default in 5.7.7. <code>MIXED</code> logs statements but switches to row format for statements MySQL classifies as unsafe for statement-based replication." },
-            { org: "PostgreSQL", tag: "physical + logical", html: "Built-in streaming replication (9.0) ships physical WAL, so standbys must run the same major version. Logical decoding (9.4) and built-in logical replication (10) exist largely so changes can flow between different versions and out to external consumers." },
-            { org: "Uber", year: "2016", tag: "WAL coupling", html: "Uber's post <em>Why Uber Engineering Switched from Postgres to MySQL</em> cited physical WAL replication among its reasons: high replication bandwidth caused by write amplification, and replicas having to run the same version, which made upgrades painful." },
+            { org: "PostgreSQL", tag: "physical + logical", html: "Built-in streaming replication (9.0) ships physical WAL, so standbys must run the same major version. Logical decoding came in 9.4 and built-in logical replication in 10. They exist largely so that changes can flow between different versions and out to external consumers." },
+            { org: "Uber", year: "2016", tag: "WAL coupling", html: "Uber's post <em>Why Uber Engineering Switched from Postgres to MySQL</em> cited physical WAL replication among its reasons. Write amplification caused high replication bandwidth. Replicas also had to run the same version, which made upgrades painful." },
             { org: "MongoDB", tag: "idempotent oplog", html: "Oplog entries are idempotent: operations such as <code>$inc</code> are rewritten into the resulting <code>$set</code> before they are recorded, so secondaries can safely re-apply entries." },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p><strong>Amazon Aurora</strong> pushes "ship the log" further than anyone. Its SIGMOD 2017 paper describes a database engine that sends only redo log records to a distributed storage service, which applies them to data pages itself in the background, replicated six ways across three Availability Zones. The engine never writes full pages over the network; in the paper's phrase, the log is the database.</p>
-<p>Meanwhile, the logical log has become infrastructure in its own right. Change data capture tools such as Debezium turn a database's binlog or logical decoding stream into an event stream that feeds caches, search indexes and warehouses, which is the theme of Chapters 11 and 12.</p>`,
+          html: `<p><strong>Amazon Aurora</strong> takes log shipping a step further. Its SIGMOD 2017 paper describes how the database engine sends only redo log records to a distributed storage service. The storage layer keeps six copies across three Availability Zones and uses the log to update data pages in the background. The engine never writes full pages over the network. In the paper's phrase, the log is the database.</p>
+<p>Meanwhile, the logical log has become infrastructure in its own right. Change data capture tools such as Debezium turn a database's binlog or logical decoding stream into an event stream. That stream feeds caches, search indexes and warehouses, which is the theme of Chapters 11 and 12.</p>`,
         },
         {
           type: "tradeoffs",
@@ -744,20 +759,22 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Two questions lead here. <em>"How would you upgrade a database across major versions with near-zero downtime?"</em> Physical replication can't help because the on-disk format differs, so set up logical replication into a new-version server, let it catch up, apply schema changes separately, then switch writes over. <em>"How do you keep a search index in sync with the database?"</em> Not by having the application write to both (the two writes can fail or interleave independently), but by consuming the database's logical log through change data capture.</p>
-<p>A strong answer to either mentions bootstrapping (an initial snapshot tied to a log position, exactly like adding a follower), ordering per key, and idempotent consumers, because the stream will occasionally redeliver events.</p>`,
+          html: `<p>Two questions lead here.</p>
+<p><em>"How would you upgrade a database across major versions with near-zero downtime?"</em> Physical replication can't help, because the on-disk format differs. So set up logical replication into a new-version server and let it catch up. Apply schema changes separately. Then switch writes over.</p>
+<p><em>"How do you keep a search index in sync with the database?"</em> Don't have the application write to both. The two writes can fail or interleave independently. Consume the database's logical log through change data capture instead.</p>
+<p>In both cases, bootstrap with a snapshot tied to a log position, just as you would when adding a follower. Keep each key's events in order. The stream will sometimes send an event twice, so make consumers idempotent: processing it twice must have the same effect as processing it once.</p>`,
         },
         {
           type: "quiz",
           q: "You want to upgrade PostgreSQL across major versions with only seconds of downtime. Why won't it work to add a new-version standby through ordinary streaming replication and fail over to it?",
           options: [
             "Streaming replication is too slow to keep a standby current",
-            "Streaming replication ships physical WAL describing on-disk page changes, which is tied to the storage format, so the standby must run the same major version; logical replication decouples the versions",
+            "Streaming replication ships physical WAL, which describes on-disk page changes and is tied to the storage format. So the standby must run the same major version, while logical replication decouples the versions",
             "A newer version cannot parse the SQL statements stored in the WAL",
             "Streaming replication cannot cross datacenters",
           ],
           answer: 1,
-          explain: "PostgreSQL's WAL is a physical log, so it is only meaningful to a server with the same on-disk format. C is the tempting mistake: it assumes the WAL contains SQL, but it contains no statements at all, only page-level changes. Logical replication ships row changes, which a server running a different version can apply.",
+          explain: "PostgreSQL's WAL is a physical log, so it only makes sense to a server with the same on-disk format. C is the tempting mistake. It assumes the WAL contains SQL, but it contains no statements at all, only page-level changes. Logical replication ships row changes, which a server running a different version can apply.",
         },
       ],
     },
@@ -768,33 +785,34 @@ DDIA.registerDeepDive("ch5", {
       kicker: "Consistency",
       concepts: ["replication-lag", "eventual-consistency", "read-your-writes-consistency", "monotonic-reads", "consistent-prefix-reads"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>When a copy falls behind, you can miss your edit, lose a comment you just saw, or see a reply before its question. Read from copies that have caught up to what you wrote or saw, and keep related changes in order.</p>` },
         {
           type: "problem",
-          html: `<p>Read scaling means adding followers and sending reads to them, and that only works with asynchronous replication: if every follower were synchronous, one failed node would stop all writes. So a read can land on a follower that has not yet applied a recent write. Usually the gap is a fraction of a second; under load or network trouble it grows to seconds or minutes.</p>
+          html: `<p>Read scaling means adding followers and sending reads to them. That only works with asynchronous replication, because if every follower were synchronous, one failed node would stop all writes. So a read can land on a follower that hasn't yet applied a recent write. Usually the gap is a fraction of a second. Under load or network trouble, it grows to seconds or minutes.</p>
 <p>Users then see impossible things. A comment they just posted is missing. A comment appears, then vanishes on refresh. An answer shows up before the question it answers. Telling them "it's eventually consistent" doesn't help, because "eventually" comes with no deadline.</p>`,
         },
         {
           type: "idea",
-          html: `<p>You usually cannot remove lag, but you can promise each user specific guarantees (<strong>read-your-writes</strong>, <strong>monotonic reads</strong>, <strong>consistent prefix</strong>) by controlling which replica serves each read.</p>`,
+          html: `<p>You usually can't remove lag. But you can promise each user specific guarantees by controlling which replica serves each read. The three guarantees are <strong>read-your-writes</strong>, <strong>monotonic reads</strong> and <strong>consistent prefix</strong>.</p>`,
         },
         {
           type: "text",
           html: `<h3>Lag is the price of read scaling</h3>
-<p>Leader-based replication invites a simple design for read-heavy workloads: one leader for writes, many followers for reads. Add followers and read capacity grows. But it only works asynchronously; with synchronous followers, each node you added would be one more way for writes to stall, so the system would get <em>less</em> available as it grew.</p>
-<p>So the same query, run at the same moment on the leader and on a follower, can return different answers. The inconsistency is temporary: stop writing, wait, and the followers catch up. That is <strong>eventual consistency</strong>, a term usually credited to Douglas Terry and colleagues and popularized by Werner Vogels. "Eventually" is deliberately vague: there is no limit on how far behind a replica may fall. In normal operation <strong>replication lag</strong> is a fraction of a second, but near capacity or during network problems it stretches to several seconds or even minutes.</p>
-<p>Lag becomes a user-visible bug only when a read lands on a replica that is behind what <em>that reader</em> has already done or seen. Three versions of the bug are common enough to have names, and each has a guarantee that rules it out:</p>
+<p>Leader-based replication invites a simple design for read-heavy workloads: one leader for writes, many followers for reads. Add followers and read capacity grows. But it only works asynchronously. With synchronous followers, each node you added would be one more way for writes to stall, so the system would get <em>less</em> available as it grew.</p>
+<p>So the same query, run at the same moment on the leader and on a follower, can return different answers. The inconsistency is temporary. Stop writing, wait, and the followers catch up. That is <strong>eventual consistency</strong>, a term usually credited to Douglas Terry and colleagues and popularized by Werner Vogels. "Eventually" is deliberately vague: there is no limit on how far behind a replica may fall. In normal operation <strong>replication lag</strong> is a fraction of a second. Near capacity or during network problems, it stretches to several seconds or even minutes.</p>
+<p>Lag becomes a user-visible bug only when a read lands on a replica that is behind what <em>that reader</em> has already done or seen. Three versions of the bug are common enough to have names. Each has a guarantee that rules it out:</p>
 <ul>
 <li><strong>Read-your-writes:</strong> you never miss your own update.</li>
 <li><strong>Monotonic reads:</strong> you never see time go backward.</li>
 <li><strong>Consistent prefix:</strong> you never see an effect before its cause.</li>
 </ul>
-<p>The simulation draws each anomaly as a space-time diagram: time runs left to right, every actor gets a lane, and the dashed violet arrows are replication messages whose slope <em>is</em> the lag. Pick an anomaly, drag the lag slider until the outcome flips from green to red, then switch on the fix and see what it changes.</p>`,
+<p>The simulation draws each anomaly as a space-time diagram. Time runs left to right, every actor gets a lane, and the dashed violet arrows are replication messages whose slope <em>is</em> the lag. Pick an anomaly and drag the lag slider until the outcome flips from green to red. Then switch on the fix and see what it changes.</p>`,
         },
         {
           type: "viz",
           id: "ch5/replication-lag",
           title: "Replication lag anomalies",
-          caption: "Try Read your writes with Fix off and drag the lag across 1.0 s: the outcome flips at exactly that point. Then try each fix. Notice that every fix is a rule about where a read may go, and that in Monotonic reads the pinned user reads from the slow follower: stale, but never backwards.",
+          caption: "Try Read your writes with Fix off and drag the lag across 1.0 s. The outcome flips at exactly that point. Then try each fix. Notice that every fix is a rule about where a read may go. Also notice that in Monotonic reads the pinned user reads from the slow follower. The data is stale, but it never goes backwards.",
         },
         {
           type: "table",
@@ -803,8 +821,8 @@ DDIA.registerDeepDive("ch5", {
           rows: [
             ["Read-your-writes", "You post a comment, reload, and it is missing", "Read your own recent changes from the leader, or wait for a replica that has reached your write's log position", "Leader load, cross-region round trips, slower reads while waiting"],
             ["Monotonic reads", "A comment appears, then vanishes on refresh", "Pin each user to one replica, for example by hash of user ID", "Reads can still be stale; the user must be rerouted if that replica fails"],
-            ["Consistent prefix", "An answer appears before its question", "Send causally related writes through one partition's log, or track dependencies", "Constrains partitioning; dependency metadata"],
-            ["Eventual consistency (baseline)", "Nothing in the moment; replicas converge once writes stop", "Plain asynchronous replication", "No bound on staleness"],
+            ["Consistent prefix", "An answer appears before its question", "Send writes that depend on one another through the same partition's log, or track their dependencies", "Limits how you can partition; extra dependency metadata"],
+            ["Eventual consistency (baseline)", "Nothing right now. Replicas converge once writes stop", "Plain asynchronous replication", "No bound on staleness"],
           ],
         },
         {
@@ -812,41 +830,45 @@ DDIA.registerDeepDive("ch5", {
           html: `<h3>Read-your-writes in practice</h3>
 <p><strong>Read-after-write consistency</strong>, also called read-your-writes, promises users that they will always see updates <em>they</em> submitted. It promises nothing about other people's updates, which may still show up late. With leader-based replication there are several ways to provide it:</p>
 <ol>
-<li><strong>Read what the user may have changed from the leader.</strong> This needs a way to know what that is without querying it. A profile is usually editable only by its owner, so read your own profile from the leader and everyone else's from followers.</li>
-<li><strong>Use a time window.</strong> If most things are editable, route a user's reads to the leader for, say, one minute after their last write, and stop serving reads from any follower more than a minute behind.</li>
-<li><strong>Track log positions.</strong> The client remembers the position of its latest write, ideally a logical timestamp such as the leader's log sequence number. A replica serving that user must have caught up to it; otherwise the read waits or goes to another replica. A wall-clock timestamp also works, but then clock synchronization becomes critical (Chapter 8).</li>
+<li><strong>Read what the user may have changed from the leader.</strong> This only works if you can tell what the user may have changed without querying the data first. A profile is usually editable only by its owner, so read your own profile from the leader and everyone else's from followers.</li>
+<li><strong>Use a time window.</strong> If most things are editable, route a user's reads to the leader for, say, one minute after their last write. Also stop serving reads from any follower that is more than a minute behind.</li>
+<li><strong>Track log positions.</strong> The client remembers the position of its latest write, ideally a logical timestamp such as the leader's log sequence number. A replica serving that user must have caught up to that position. Otherwise the read waits or goes to another replica. A wall-clock timestamp also works, but then clock synchronization becomes critical (Chapter 8).</li>
 <li><strong>Mind the regions.</strong> With replicas in several datacenters, any read that must be served by the leader has to be routed to the leader's datacenter.</li>
 </ol>
-<p>It gets harder when one person uses a laptop and a phone. A per-device record of "my last write position" fails, because the phone has no idea what the laptop wrote, so that metadata must be stored centrally. And the two devices may reach your service through different networks and land in different datacenters; if your approach needs leader reads, route all of a user's devices to the same datacenter.</p>
+<p>It gets harder when one person uses a laptop and a phone. A per-device record of "my last write position" fails, because the phone has no idea what the laptop wrote. So that metadata must be stored centrally. The two devices may also reach your service through different networks and land in different datacenters. If your approach needs leader reads, route all of a user's devices to the same datacenter.</p>
 <h3>Monotonic reads</h3>
-<p>A user refreshes a page twice. The first request hits a follower with little lag and shows a new comment; the second hits a more-lagged follower and the comment is gone. <strong>Monotonic reads</strong> rules this out: after seeing data from some point in time, a user never sees an older state. It is weaker than strong consistency and stronger than eventual consistency. The usual implementation is to send each user's reads to the same replica, chosen by a hash of the user ID rather than at random. If that replica fails, the user has to be rerouted, and that moment needs care.</p>
+<p>A user refreshes a page twice. The first request hits a follower with little lag and shows a new comment. The second hits a more-lagged follower, and the comment is gone. <strong>Monotonic reads</strong> rules this out: after seeing data from some point in time, a user never sees an older state. It is weaker than strong consistency and stronger than eventual consistency. The usual implementation is to send each user's reads to the same replica, chosen by a hash of the user ID rather than at random. If that replica fails, the user has to be rerouted, and that moment needs care.</p>
 <p>Monotonic reads and read-your-writes are <em>independent</em> guarantees, not stronger and weaker versions of one another. A user pinned to a lagging follower never sees time go backward, but can easily miss their own latest write, which went to the leader. Most products want both.</p>
 <h3>Consistent prefix reads</h3>
-<p>The book illustrates the third anomaly with an invented exchange: Mr. Poons asks Mrs. Cake how far into the future she can see, and she replies that it is usually about ten seconds. An observer reading through followers can receive her reply before his question, because the two messages were stored in different partitions and the question's partition was lagging. To the observer, Mrs. Cake answers before anyone has asked.</p>
-<p><strong>Consistent prefix reads</strong> guarantees that if writes happen in a certain order, anyone reading them sees them in that order. A single log applied in order provides this automatically, which is why the anomaly mostly appears in partitioned (sharded) databases: partitions replicate independently, so there is no global order of writes. The fixes are to write causally related data to the same partition (not always possible or efficient), or to track causal dependencies explicitly, using the happens-before relation that the section on concurrent writes develops. Kafka shows the trade-off plainly: ordering is guaranteed only within a partition, so events that must stay in order need the same key.</p>
+<p>The book illustrates the third anomaly with an invented exchange. Mr. Poons asks Mrs. Cake how far into the future she can see, and she replies that it is usually about ten seconds. An observer reading through followers can receive her reply before his question. The two messages were stored in different partitions, and the question's partition was lagging. To the observer, Mrs. Cake answers before anyone has asked.</p>
+<p><strong>Consistent prefix reads</strong> guarantees that if writes happen in a certain order, anyone reading them sees them in that order. A single log applied in order provides this automatically. That is why the anomaly mostly appears in partitioned (sharded) databases. Partitions replicate independently, so there is no global order of writes.</p>
+<p>There are two fixes. One is to write causally related data, where one write depends on another, to the same partition. That is not always possible or efficient. The other is to track causal dependencies explicitly, using the happens-before relation that the section on concurrent writes develops. Kafka shows the trade-off plainly. It guarantees ordering only within a partition, so events that must stay in order need the same key.</p>
 <h3>Measure lag, and design for minutes</h3>
-<p>In leader-based systems lag is measurable: subtract a follower's replayed log position from the leader's current one. PostgreSQL's <code>pg_stat_replication</code> shows each standby's sent, written, flushed and replayed positions, plus (since version 10) the time lags <code>write_lag</code>, <code>flush_lag</code> and <code>replay_lag</code>. MySQL's <code>Seconds_Behind_Source</code> (<code>Seconds_Behind_Master</code> before 8.0.22) is derived from event timestamps and misleads in documented cases: it can read 0 while the receiving thread is itself far behind, and NULL when replication has stopped.</p>
-<p>Many teams instead write a heartbeat row on the leader every second (Percona's <code>pt-heartbeat</code>) and measure its age on each replica. Use the number for routing too: take replicas beyond a lag threshold out of the read pool.</p>
-<p>Whenever you build on asynchronous followers, ask what happens if lag grows to minutes or hours. If the answer is "users see nonsense", you need one of these guarantees. Designing as if asynchronous followers were synchronous only postpones the problem to the first bad day, and application-level workarounds are intricate and easy to get wrong. That is exactly why databases offer transactions (Chapter 7) and stronger consistency models (Chapter 9).</p>`,
+<p>In leader-based systems lag is measurable. Subtract a follower's replayed log position from the leader's current one.</p>
+<p>PostgreSQL's <code>pg_stat_replication</code> shows each standby's sent, written, flushed and replayed positions. Since version 10 it also shows the time lags <code>write_lag</code>, <code>flush_lag</code> and <code>replay_lag</code>.</p>
+<p>MySQL's <code>Seconds_Behind_Source</code> (<code>Seconds_Behind_Master</code> before 8.0.22) is derived from event timestamps, and it misleads in documented cases. It can read 0 while the receiving thread is itself far behind, and NULL when replication has stopped.</p>
+<p>Many teams instead write a heartbeat row on the leader every second, as Percona's <code>pt-heartbeat</code> does, and measure its age on each replica. Use the number for routing too: take replicas beyond a lag threshold out of the read pool.</p>
+<p>If your app reads from asynchronous followers, ask what users will see when those copies fall minutes or hours behind. If they'll see things like replies without questions, pick the guarantee that rules out that problem. Assuming the copies are in sync only delays the problem until a bad day. These fixes are hard to get right in application code, which is why databases provide transactions (Chapter 7) and stronger consistency models (Chapter 9).</p>`,
         },
         {
           type: "analogy",
           title: "Analogy: branch libraries",
-          html: `<p>A magazine is printed at head office (the leader) and couriered to branch libraries (followers), some quickly and some slowly. Your letter is printed in this week's issue, but your local branch still has last week's: <strong>read-your-writes</strong> is broken. You read this week's issue at one branch, then visit another that hasn't received it, and the news un-happens: <strong>monotonic reads</strong> is broken. A reply printed in one magazine reaches you before the letter it answers, printed in another magazine that travels by a slower courier: <strong>consistent prefix</strong> is broken. Each fix is a rule about which branch you are allowed to read at.</p>`,
+          html: `<p>Head office (the leader) prints a magazine and ships it to branch libraries (followers). It reaches some branches sooner than others. Your letter is in this week's issue, but your branch still has last week's: no <strong>read-your-writes</strong>. You read the new issue at one branch, then find only the old issue at another: no <strong>monotonic reads</strong>. A reply in one magazine reaches you before the letter it answers, which is in a different magazine on a slower route. That's a break in <strong>consistent prefix</strong>. Each fix tells you which branch you can read at.</p>`,
         },
         {
           type: "realworld",
           items: [
-            { org: "Facebook", year: "2013", tag: "remote markers", html: "<em>Scaling Memcache at Facebook</em> (NSDI 2013) describes remote markers. When a web server in a non-master region updates a key, it sets a marker for that key in its region; while the marker exists, cache misses on that key in that region read from the master region instead of the possibly stale local replica. The marker is removed once the replicated update arrives, giving read-after-write behaviour without sending every read to the master." },
-            { org: "Ruby on Rails 6.0", year: "2019", tag: "time window", html: "Rails 6's automatic database role switching sends <code>GET</code> and <code>HEAD</code> requests to a replica unless the session wrote recently; the documented example uses a 2-second delay, after which reads go back to the replica. It is the time-window rule, built into a framework." },
-            { org: "MediaWiki", tag: "log positions", html: "MediaWiki's <code>ChronologyProtector</code> records the primary's replication position after a user's write and makes that user's subsequent requests wait for (or choose) a replica that has caught up, giving read-your-writes across page loads." },
-            { org: "Azure Cosmos DB and MongoDB", tag: "session tokens", html: "Cosmos DB's default <em>Session</em> consistency level and MongoDB 3.6's causally consistent client sessions both implement session guarantees such as read-your-writes and monotonic reads by passing a session or cluster-time token with each request." },
+            { org: "Facebook", year: "2013", tag: "remote markers", html: "<em>Scaling Memcache at Facebook</em> (NSDI 2013) describes remote markers. A web server in a non-master region updates a key and sets a marker for that key in its own region. While the marker exists, cache misses on that key in that region read from the master region, not from the possibly stale local replica. The marker is removed once the replicated update arrives. This gives read-after-write behaviour without sending every read to the master." },
+            { org: "Ruby on Rails 6.0", year: "2019", tag: "time window", html: "Rails 6's automatic database role switching sends <code>GET</code> and <code>HEAD</code> requests to a replica unless the session wrote recently. The documented example uses a 2-second delay, after which reads go back to the replica. It's the time-window rule, built into a framework." },
+            { org: "MediaWiki", tag: "log positions", html: "MediaWiki's <code>ChronologyProtector</code> records the primary's replication position after a user's write. That user's later requests then wait for a replica that has caught up, or choose one. The result is read-your-writes across page loads." },
+            { org: "Azure Cosmos DB and MongoDB", tag: "session tokens", html: "Cosmos DB's default <em>Session</em> consistency level and MongoDB 3.6's causally consistent client sessions both implement session guarantees such as read-your-writes and monotonic reads. They do it by passing a session or cluster-time token with each request." },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>These guarantees have become product features. They trace back to the "session guarantees" of Terry et al. (1994): read your writes, monotonic reads, writes follow reads and monotonic writes. MongoDB's causally consistent sessions (3.6) provide them. Azure Cosmos DB lets you choose among Strong, Bounded staleness, Session (the default), Consistent prefix and Eventual. DynamoDB reads are eventually consistent unless you ask for a strongly consistent read, which costs twice the read capacity. And Amazon S3, long the poster child of eventual consistency, became strongly read-after-write consistent in December 2020.</p>`,
+          html: `<p>These guarantees have become product features. They trace back to the "session guarantees" of Terry et al. (1994): read your writes, monotonic reads, writes follow reads and monotonic writes. MongoDB's causally consistent sessions (3.6) provide them.</p>
+<p>Azure Cosmos DB lets you choose among Strong, Bounded staleness, Session (the default), Consistent prefix and Eventual. DynamoDB reads are eventually consistent unless you ask for a strongly consistent read, which costs twice the read capacity. And Amazon S3, long the poster child of eventual consistency, became strongly read-after-write consistent in December 2020.</p>`,
         },
         {
           type: "tradeoffs",
@@ -866,8 +888,8 @@ DDIA.registerDeepDive("ch5", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A classic prompt: <em>"Users say their edits disappear right after saving, then come back. What's going on?"</em> Name it: reads are served by asynchronous followers and the user's own write hasn't reached the one they hit, which is a read-your-writes violation. Then offer fixes with their costs: read recently edited data from the leader (simple, more leader load), or carry the write's log position in the session and only read from replicas that have reached it (precise, needs plumbing).</p>
-<p>Raise the hard cases before you're asked: one user on several devices, multiple regions, and why wall-clock timestamps are risky. If the symptom is content disappearing on refresh, talk about monotonic reads and sticky routing; if replies appear before questions, talk about consistent prefix and partitioning.</p>`,
+          html: `<p>A classic prompt: <em>"Users say their edits disappear right after saving, then come back. What's going on?"</em> Interviewers want you to name the problem and offer fixes with their costs. A good answer goes like this. First, name it. Reads are served by asynchronous followers, and the user's own write hasn't reached the one they hit. That is a read-your-writes violation. Then offer two fixes. You can read recently edited data from the leader, which is simple but adds leader load. Or you can carry the write's log position in the session and read only from replicas that have reached it, which is precise but needs plumbing.</p>
+<p>Raise the hard cases before you're asked: one user on several devices, multiple regions, and why wall-clock timestamps are risky. If the symptom is content disappearing on refresh, talk about monotonic reads and sticky routing. If replies appear before questions, talk about consistent prefix and partitioning.</p>`,
         },
         {
           type: "quiz",
@@ -879,7 +901,7 @@ DDIA.registerDeepDive("ch5", {
             "No, because pinning breaks monotonic reads when the replica is slow",
           ],
           answer: 1,
-          explain: "Pinning stops reads from going backward, but the write went to the leader, and the pinned follower may still be behind it. Read-your-writes needs a separate rule: read from the leader, or wait until the replica reaches the write's log position. A is tempting because 'same server every time' feels consistent, but consistency with yourself across reads is not the same as seeing your own writes. D is wrong: a slow pinned replica gives stale reads, never backward ones.",
+          explain: "Pinning stops reads from going backward, but the write went to the leader, and the pinned follower may still be behind it. Read-your-writes needs a separate rule: read from the leader, or wait until the replica reaches the write's log position. A is tempting because 'same server every time' feels consistent. But being consistent with yourself across reads is not the same as seeing your own writes. D is wrong. A slow pinned replica gives stale reads, never backward ones.",
         },
       ],
     },

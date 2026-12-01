@@ -1,10 +1,10 @@
 // Chapter 2 deep dive, part 1 (hook + first half of the sections). Authoring guide: docs/AUTHORING.md
 DDIA.registerDeepDive("ch2", {
   hook: `
-<p>A thought experiment (the company is hypothetical). It's 2010, and a startup is building a professional network. Every profile is a JSON document: a name, a summary, an array of jobs, an array of schools. The profile page loads with a single read, the objects in the code look exactly like the stored data, and nobody has ever written a migration. Life is good.</p>
-<p>Then the product grows. Employers become company pages with logos and news feeds. Users start writing recommendations for each other, and each one has to show the recommender's current name and photo. A product manager asks for "who else worked at this company?", a question that a pile of profile trees, each rooted at a user, can only answer by scanning all of them or by maintaining an extra index on the embedded field.</p>
-<p>Then a real event. On October 28, 2021, Facebook, Inc. renamed itself Meta Platforms. In our startup, every profile that copied the string "Facebook" into a job entry has to be found and updated, and if that job dies halfway through, some profiles say one thing and the rest say another. A competitor that stored an employer ID instead changed one row.</p>
-<p>Nothing about the startup's data was wrong in 2010. It started out as a tree and quietly became a graph, and the data model decided which of these questions was cheap and which was a project. This chapter is about making that decision on purpose. It compares the <strong>relational</strong>, <strong>document</strong> and <strong>graph</strong> models, and the query languages built for each: declarative SQL, MapReduce, Cypher, SPARQL and Datalog.</p>`,
+<p>Try a thought experiment. The company is hypothetical. It's 2010, and a startup is building a professional network. Every profile is a JSON document: a name, a summary, an array of jobs and an array of schools. The profile page loads with one read. The objects in the code look exactly like the stored data, and nobody has ever written a migration. Life is good.</p>
+<p>Then the product grows. Employers become company pages with logos and news feeds. Users start recommending each other, and every recommendation must show the recommender's current name and photo. A product manager asks, "who else worked at this company?" The profiles are trees, each rooted at a user. The only ways to answer are scanning all of them or maintaining an extra index on the embedded field.</p>
+<p>Then a real event. On October 28, 2021, Facebook, Inc. renamed itself Meta Platforms. Our startup must find every profile that copied the string "Facebook" into a job entry, then update it. If that job dies halfway through, some profiles say one thing and the rest say another. A competitor that stored an employer ID instead changed one row.</p>
+<p>Nothing about the startup's data was wrong in 2010. It started as a tree and quietly became a graph. The data model decided which questions were cheap and which became a project. This chapter is about making that decision on purpose. It compares the <strong>relational</strong>, <strong>document</strong> and <strong>graph</strong> models, along with the query languages built for each: declarative SQL, MapReduce, Cypher, SPARQL and Datalog.</p>`,
   sections: [
     // ------------------------------------------------------------------
     {
@@ -13,25 +13,27 @@ DDIA.registerDeepDive("ch2", {
       kicker: "Motivation",
       concepts: ["relational-model", "nosql", "polyglot-persistence"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Choosing a database decides which questions are easy and which become projects. Match the way you store data to the way you use it, and expect one app to need more than one approach.</p>` },
         {
           type: "problem",
-          html: `<p>Three engineers are choosing the database for a new professional-network product. The first says "PostgreSQL: it's what we know." The second says "MongoDB: profiles are JSON, and we'll ship faster." The third says "It's a social network, so obviously a graph database." Each is right about some slice of the data, which is exactly why the argument never ends.</p>
-<p>A wrong choice doesn't hurt on day one. It hurts in year two, when a question that should take one line of query becomes a hand-written batch job, when a company renaming itself means rewriting millions of records, or when adding a field needs a maintenance window. Both naive strategies fail. "Pick whatever is fashionable, or whatever folklore says scales" ignores the shape of the data. "Find the one right database" ignores that a single application holds data of several shapes: résumés are trees, employers are shared entities, and connections between people form a graph.</p>`,
+          html: `<p>Three engineers are choosing a database for a new professional-network product. The first knows PostgreSQL and wants to use it. The second notes that profiles are JSON, so MongoDB would ship faster. The third sees a social network and says a graph database is obvious. Each is right about one slice of the data. That's why the argument never ends.</p>
+<p>A wrong choice doesn't hurt on day one. It hurts in year two. A question that should take one line of query becomes a hand-written batch job. Renaming a company means rewriting millions of records. Adding a field needs a maintenance window.</p>
+<p>Both naive strategies fail. "Pick whatever is fashionable, or whatever folklore says scales" ignores the shape of the data. "Find the one right database" misses something too. One application holds several shapes: résumés are trees, employers are shared entities, and connections between people form a graph.</p>`,
         },
         {
           type: "idea",
-          html: `<p>A data model is a bet on which questions will be cheap to ask. No single bet wins for every access pattern, so the real skill is matching the model to the <strong>shape of your relationships</strong>, and accepting that one application may need more than one model.</p>`,
+          html: `<p>A data model is a bet on which questions will be cheap to ask. No single bet wins for every access pattern. Match the model to the <strong>shape of your relationships</strong>, and accept that one application may need more than one model.</p>`,
         },
         {
           type: "text",
           html: `<h3>Models all the way down</h3>
-<p>Most software is a stack of models, and each layer describes its data using the layer underneath. Application developers start from the real world (people, companies, job changes, payments) and capture it as objects, data structures and the APIs that operate on them. Storing those structures means translating them into a <strong>general-purpose data model</strong>: rows in tables, JSON documents, or vertices and edges in a graph.</p>
-<p>Inside the database, its engineers chose a byte layout for those tables, documents or graphs (in memory, on disk, over the network) that makes them fast to query and search (Chapter 3 opens that box). Further down, hardware turns bytes into voltages, magnetism and light. Every layer offers a clean interface over the mess beneath it, so the people working on one layer don't need to understand all the others.</p>`,
+<p>Most software is a stack of models. Each layer describes its data using the layer underneath. Application developers start with the real world: people, companies, job changes and payments. They capture it in objects, data structures and the APIs that operate on them. To store those structures, they translate them into a <strong>general-purpose data model</strong>. That could mean rows in tables, JSON documents, or vertices and edges in a graph.</p>
+<p>Inside the database, engineers choose a byte layout for those tables, documents or graphs. The layout works in memory, on disk and over the network, and makes the data fast to query and search. Chapter 3 opens that box. Further down, hardware turns bytes into voltages, magnetism and light. Every layer hides the mess beneath it behind a clean interface. You can work on one layer without understanding all the others.</p>`,
         },
         {
           type: "diagram",
           title: "Layers of data models",
-          caption: "Each layer is expressed in terms of the one below and hides it. This chapter is about the violet layer: the general-purpose model your application's data is translated into, which decides which questions are easy to ask.",
+          caption: "Each layer is expressed in terms of the one below and hides it. This chapter is about the violet layer: the general-purpose model your application's data is translated into. That model decides which questions are easy to ask.",
           svg: `<svg viewBox="0 0 640 264" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Four stacked layers: application objects, data model, storage engine, hardware; each represented in terms of the one below">
 <defs>
 <marker id="c2ly-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-muted)"/></marker>
@@ -65,8 +67,8 @@ DDIA.registerDeepDive("ch2", {
         },
         {
           type: "text",
-          html: `<p>The middle layer matters more than it looks. It shapes how you reason about the problem, not just how the code looks. In any given model, some questions are natural and fast, some are clumsy or slow, and some are painful enough that teams quietly stop asking them. Choosing a model is choosing which of your future questions fall into which group.</p>
-<p>This chapter compares three general-purpose models, <strong>relational</strong>, <strong>document</strong> and <strong>graph</strong>, together with the query languages built for them: SQL, MongoDB's query and aggregation APIs and MapReduce, Cypher, SPARQL and Datalog. How each model is laid out on disk is Chapter 3's subject; how data is encoded when it travels between processes is Chapter 4's.</p>`,
+          html: `<p>The middle layer matters more than it looks. It shapes how you reason about the problem, not just how the code looks. Some questions are natural and fast in a given model. Others are clumsy or slow. Some hurt enough that teams quietly stop asking them. Choosing a model sorts your future questions into those groups.</p>
+<p>This chapter compares three general-purpose models: <strong>relational</strong>, <strong>document</strong> and <strong>graph</strong>. It also covers their query languages: SQL, MongoDB's query and aggregation APIs and MapReduce, Cypher, SPARQL and Datalog. Chapter 3 covers how each model is laid out on disk. Chapter 4 covers how data is encoded when it travels between processes.</p>`,
         },
         {
           type: "timeline",
@@ -87,18 +89,18 @@ DDIA.registerDeepDive("ch2", {
         {
           type: "text",
           html: `<h3>Why relational won, and kept winning</h3>
-<p>Codd's 1970 proposal was radically simple: all data lives in <strong>relations</strong> (SQL calls them tables), and a relation is nothing more than an unordered set of <strong>tuples</strong> (rows). By the mid-1980s, relational database systems with SQL had become the default for anyone storing data with some regular structure, and they have stayed dominant ever since.</p>
-<p>The relational model grew up on the mainframes of business data processing, running <em>transaction processing</em> (sales, bank transfers, airline bookings) and <em>batch processing</em> (invoices, payroll, reports). Codd's aim was to hide how the data was physically stored behind a simpler interface. The real triumph is how far that interface stretched: the same model now runs publishing, social networks, e-commerce, games and SaaS products, most of which look nothing like payroll. Each challenger in the timeline above generated hype, found niches, and faded without displacing it.</p>
+<p>Codd's 1970 proposal was radically simple. All data lives in <strong>relations</strong>, which SQL calls tables. A relation is just an unordered set of <strong>tuples</strong>, or rows. By the mid-1980s, relational databases with SQL were the default for data with some regular structure. They have stayed dominant ever since.</p>
+<p>The relational model grew up on business mainframes. It ran <em>transaction processing</em>, such as sales, bank transfers and airline bookings. It also ran <em>batch processing</em>, such as invoices, payroll and reports. Codd wanted a simpler interface that hid how data was physically stored. That interface stretched far beyond its origins. The same model now runs publishing, social networks, e-commerce, games and SaaS products, most of which look nothing like payroll. Each challenger in the timeline above generated hype and found niches, then faded without displacing it.</p>
 <h3>NoSQL: a hashtag, not a technology</h3>
-<p>The latest wave got its name almost by accident. "NoSQL" was a catchy Twitter hashtag for a 2009 meetup about open-source, distributed, non-relational databases, later reinterpreted as "Not Only SQL". It names a movement, not a technology: key-value stores, wide-column stores, document databases and graph databases have little in common beyond what they are not. Four forces drove adoption:</p>
+<p>The latest wave got its name almost by accident. "NoSQL" was a catchy Twitter hashtag for a 2009 meetup about open-source, distributed, non-relational databases. People later reinterpreted it as "Not Only SQL". It names a movement, not a technology. Key-value stores, wide-column stores, document databases and graph databases have little in common beyond what they are not. Four forces drove adoption:</p>
 <ol>
-<li><strong>Scale:</strong> datasets, or write throughput, bigger than the relational products of the time could easily handle.</li>
+<li><strong>Scale:</strong> datasets or write throughput bigger than the relational products of the time could easily handle.</li>
 <li><strong>Open source:</strong> a widespread preference for free software over expensive commercial databases.</li>
 <li><strong>Specialized queries:</strong> operations the relational model supports poorly, such as following deep chains of relationships.</li>
 <li><strong>Schema frustration:</strong> a wish for a more dynamic, expressive data model than rigid relational schemas allowed.</li>
 </ol>
 <h3>Two myths to retire</h3>
-<p>"Relational can't scale" confuses a model with particular implementations in a particular era. Nothing about tables, rows and joins forbids partitioning data across machines, and distributed SQL databases now do exactly that. "NoSQL means no schema" is the other myth: the data still has a structure that every reader depends on; it just isn't declared in one place (see <a href="#/ch2/learn/schema-flexibility">Schemaless isn't schema-free</a>).</p>`,
+<p>"Relational can't scale" confuses a model with particular implementations in a particular era. Tables, rows and joins don't forbid partitioning data across machines. Distributed SQL databases now do exactly that. "NoSQL means no schema" is the other myth. The data still has a structure that every reader depends on. It just isn't declared in one place. See <a href="#/ch2/learn/schema-flexibility">Schemaless isn't schema-free</a>.</p>`,
         },
         {
           type: "realworld",
@@ -108,69 +110,71 @@ DDIA.registerDeepDive("ch2", {
               title: "The original document-shaped database",
               year: "1968",
               tag: "hierarchical",
-              html: `<p>IBM's Information Management System was developed for stock-keeping in the Apollo space program and first released commercially in 1968. It stored records as nested trees, the design that document databases echo today (see <a href="#/ch2/learn/repeating-history">Document databases are repeating history</a>).</p>`,
+              html: `<p>IBM's Information Management System was developed for stock-keeping in the Apollo space program. It was first released commercially in 1968. It stored records as nested trees, the design that document databases echo today. See <a href="#/ch2/learn/repeating-history">Document databases are repeating history</a>.</p>`,
             },
             {
               org: "Edgar F. Codd / IBM Research",
               title: "The relational model",
               year: "1970",
               tag: "paper",
-              html: `<p>Codd's "A Relational Model of Data for Large Shared Data Banks" appeared in Communications of the ACM in 1970, and he received the Turing Award in 1981. Oracle V2 (1979) is generally cited as the first commercially available SQL relational database.</p>`,
+              html: `<p>Codd's "A Relational Model of Data for Large Shared Data Banks" appeared in Communications of the ACM in 1970. He received the Turing Award in 1981. Oracle V2 (1979) is generally cited as the first commercially available SQL relational database.</p>`,
             },
             {
               org: "The NoSQL meetup",
               title: "A name that outgrew its event",
               year: "2009",
               tag: "origin",
-              html: `<p>The hashtag was coined for a meetup on open-source, distributed, non-relational databases, widely reported as held in San Francisco in June 2009 and organized by Johan Oskarsson. The label quickly came to stand for the whole wave of non-relational systems.</p>`,
+              html: `<p>The hashtag was coined for a meetup on open-source, distributed, non-relational databases. The event was widely reported as held in San Francisco in June 2009 and organized by Johan Oskarsson. Soon the label stood for the whole wave of non-relational systems.</p>`,
             },
             {
               org: "Google Spanner and distributed SQL",
               title: "Scale without giving up SQL",
               year: "2012",
               tag: "distributed SQL",
-              html: `<p>Spanner (OSDI 2012) showed a globally distributed database with transactions; the SIGMOD 2017 paper "Spanner: Becoming a SQL System" describes its full SQL engine. CockroachDB (1.0 in 2017), YugabyteDB and TiDB followed, undercutting the idea that scale requires giving up the relational model.</p>`,
+              html: `<p>Spanner (OSDI 2012) showed a globally distributed database with transactions. The SIGMOD 2017 paper "Spanner: Becoming a SQL System" describes its full SQL engine. CockroachDB (1.0 in 2017), YugabyteDB and TiDB followed. Together they undercut the idea that scale requires giving up the relational model.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Since the book, the camps have kept converging. Distributed SQL databases (Spanner, CockroachDB, YugabyteDB, TiDB) partition relational tables across many machines with transactions, removing the main reason scale once implied NoSQL. PostgreSQL and MySQL store and index JSON; MongoDB gained joins (<code>$lookup</code>) and multi-document transactions. Vector similarity search followed the same arc: it arrived as specialized vector databases, and general-purpose databases soon added vector indexes (for example the pgvector extension for PostgreSQL). Many products are now multi-model, so the useful question is no longer "SQL or NoSQL?" but "which model fits this access pattern?"</p>`,
+          html: `<p>Since the book, the camps have kept converging. Distributed SQL databases such as Spanner, CockroachDB, YugabyteDB and TiDB partition relational tables across many machines with transactions. That removes the main reason scale once pointed people to NoSQL. PostgreSQL and MySQL store and index JSON. MongoDB gained joins through <code>$lookup</code>, plus multi-document transactions.</p>
+<p>Vector similarity search followed the same arc. It arrived in specialized vector databases. General-purpose databases soon added vector indexes, such as the pgvector extension for PostgreSQL. Many products are now multi-model. The useful question is no longer "SQL or NoSQL?" It's "which model fits this access pattern?"</p>`,
         },
         {
           type: "text",
           html: `<h3>Polyglot persistence</h3>
-<p>Different applications have different needs, and so do different parts of one application. The realistic future is not one winner but <strong>polyglot persistence</strong>: relational databases used alongside a variety of non-relational stores, each chosen for the access pattern it serves. The price is operational: more systems to run and upgrade, and more copies of data to keep consistent (Chapter 11's change data capture and Chapter 12's derived data are about doing that safely).</p>
-<p>So, back to the three engineers: each wins a slice. The profile itself (summary, positions, schools) is a self-contained tree loaded as a unit, so it fits a document, or a JSON column in PostgreSQL. Employers, schools and regions are shared entities that many profiles point to, so they belong in one place behind an ID, which means joins. "People you may know" walks connections of unknown depth, the home ground of a graph database or a precomputed index. That is this chapter's thesis in a paragraph; the sections that follow justify each part.</p>
-<p>Some data fits none of the three: similarity search over genome databases such as GenBank, petabyte-scale particle-physics analysis at the Large Hadron Collider, and full-text search over inverted indexes (Chapter 3). When a domain's questions are different enough, it grows a specialized model of its own.</p>`,
+<p>Different applications have different needs, and so do different parts of one application. The realistic future is not one winner. It's <strong>polyglot persistence</strong>: relational databases used alongside non-relational stores, each chosen for the access pattern it serves. You pay in operations: more systems to run and upgrade, and more copies of data to keep consistent. Chapter 11's change data capture and Chapter 12's derived data cover doing that safely.</p>
+<p>Back to the three engineers: each wins a slice. The profile's summary, positions and schools form a self-contained tree loaded as a unit. It fits a document or a JSON column in PostgreSQL. Employers, schools and regions are shared entities that many profiles point to. Store each in one place behind an ID, which means joins. "People you may know" walks connections of unknown depth. That suits a graph database or a precomputed index. That's the chapter's thesis; the following sections justify each part.</p>
+<p>Some data fits none of the three. Examples include similarity search over genome databases such as GenBank and petabyte-scale particle-physics analysis at the Large Hadron Collider. Full-text search over inverted indexes is another, covered in Chapter 3. When a domain's questions are different enough, it grows a specialized model of its own.</p>`,
         },
         {
           type: "keypoints",
           title: "The three models in this chapter",
           items: [
-            `<strong>Relational:</strong> flat tables; relationships expressed by IDs and resolved by joins. Best when many-to-one and many-to-many relationships dominate and you need ad-hoc queries.`,
-            `<strong>Document:</strong> self-contained trees (JSON). Best for one-to-many data that is loaded and saved together, with few references between documents.`,
+            `<strong>Relational:</strong> flat tables use IDs for relationships, then joins to resolve them. Best when many-to-one and many-to-many relationships dominate and you need ad-hoc queries.`,
+            `<strong>Document:</strong> self-contained JSON trees. Best for one-to-many data loaded and saved together, with few references between documents.`,
             `<strong>Graph:</strong> anything may relate to anything. Best when the relationships are the point and queries follow connections of unknown depth.`,
-            `<strong>Query languages:</strong> declarative ones (SQL, Cypher, SPARQL, Datalog) let the database decide how to find the data; MapReduce sits halfway between declarative and imperative.`,
+            `<strong>Query languages:</strong> SQL, Cypher, SPARQL and Datalog are declarative, so the database decides how to find the data. MapReduce sits halfway between declarative and imperative.`,
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Which database would you use?" is rarely a test of brand knowledge. Interviewers listen for whether you start from the shape of the data and the access patterns. A strong answer sounds like: "Profiles are tree-shaped and read whole, so a document or a JSON column. Companies are shared and get renamed, so they're entities referenced by ID. Connection queries are multi-hop, so a graph store or a precomputed index, kept in sync by change data capture." Then name the cost: every extra store is another system to operate and another copy to keep consistent. "MongoDB because it scales" or "SQL because it's ACID", with no reference to the queries, is the classic weak answer.</p>`,
+          html: `<p>"Which database would you use?" rarely tests brand knowledge. Interviewers want you to start with the shape of the data and the access patterns. A good answer goes like this. Profiles are tree-shaped and read whole, so use a document or a JSON column. Companies are shared and get renamed, so reference them by ID.</p>
+<p>Connection queries are multi-hop, so use a graph store or a precomputed index, kept in sync by change data capture. Then name the cost. Every extra store is another system to operate and another copy to keep consistent. The classic weak answer is "MongoDB because it scales" or "SQL because it's ACID", with no reference to the queries.</p>`,
         },
         {
           type: "quiz",
           q: "A teammate says: \"We need NoSQL because relational databases can't scale.\" What's the best response, based on this chapter?",
           options: [
             "Agree: the relational model forbids partitioning a table across machines.",
-            "Scale was one historical driver, but it described particular products, not the model: distributed SQL databases partition relational data today. Choose the model by the shape of your data and queries.",
+            "Scale was one historical driver, but it described particular products, not the model. Distributed SQL databases partition relational data today. Choose the model by the shape of your data and queries.",
             "Disagree: NoSQL databases never scale better than relational ones.",
             "Agree, because NoSQL databases have no schema, which makes them faster.",
           ],
           answer: 1,
-          explain: "NoSQL rose for four reasons (scale, open source, specialized queries, schema flexibility), and the scale complaint was about the relational products of the late 2000s. Spanner, CockroachDB and others partition relational data today. Option C overcorrects: some non-relational stores really were easier to scale out for particular workloads. Option D repeats two myths: 'schemaless' data still has an implicit schema, and a missing schema doesn't make anything faster by itself.",
+          explain: "NoSQL rose for four reasons: scale, open source, specialized queries and schema flexibility. The scale complaint concerned relational products of the late 2000s. Spanner, CockroachDB and others partition relational data today. Option C overcorrects. Some non-relational stores really were easier to scale out for particular workloads. Option D repeats two myths. 'Schemaless' data still has an implicit schema, and a missing schema doesn't make anything faster by itself.",
         },
       ],
     },
@@ -181,30 +185,31 @@ DDIA.registerDeepDive("ch2", {
       kicker: "Relational vs document",
       concepts: ["object-relational-impedance-mismatch", "document-model", "relational-model"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Your code holds a profile as one object, but a database with tables splits it across several. Storing it as one document makes loading it a single read, but only while every piece belongs to that profile alone.</p>` },
         {
           type: "problem",
-          html: `<p>Picture a profile page on a professional network: a user with a name and a short summary, a list of past jobs, a list of schools and a few contact links. In application code that's one object holding a few collections. A normalized relational schema shreds it into four tables (<code>users</code>, plus <code>positions</code>, <code>education</code> and <code>contact_info</code>, each keyed by <code>user_id</code>), so loading one profile takes a multi-way join or a burst of queries, and saving it touches four tables.</p>
-<p>An ORM such as Hibernate or Active Record writes that translation for you, but the abstraction leaks. With lazy loading, one page view quietly becomes a query for the user, a query for the list of positions, and then one more query per position to fetch its company. The naive escape, serializing the whole object into a single text column, gets you one read, but now the database can't see inside the profile to query or index it.</p>`,
+          html: `<p>Picture a professional-network profile. It has a user's name and summary, past jobs, schools and a few contact links. In application code, that's one object holding a few collections. A normalized relational schema shreds it into four tables: <code>users</code>, <code>positions</code>, <code>education</code> and <code>contact_info</code>. Each child table is keyed by <code>user_id</code>. Loading one profile takes a multi-way join or a burst of queries. Saving it touches four tables.</p>
+<p>An ORM such as Hibernate or Active Record writes that translation for you, but the abstraction leaks. With lazy loading, one page view quietly triggers several queries: one for the user, one for positions, then one per position to fetch its company. The naive escape is serializing the whole object into one text column. That gets you one read, but the database can no longer see inside the profile to query or index it.</p>`,
         },
         {
           type: "idea",
-          html: `<p>When data is a self-contained tree of one-to-many relationships that is loaded and saved as a unit, storing it as one <strong>document</strong> removes the translation layer and gives <strong>locality</strong>: a single read fetches the whole tree.</p>`,
+          html: `<p>Sometimes data is a self-contained tree of one-to-many relationships, loaded and saved as a unit. Store it as one <strong>document</strong> and the translation layer disappears. You also get <strong>locality</strong>: one read fetches the whole tree.</p>`,
         },
         {
           type: "text",
           html: `<h3>A profile has one-to-many parts</h3>
-<p>Take one profile, user 251. Some fields occur exactly once per user: <code>first_name</code>, <code>last_name</code>, <code>summary</code>. They map cleanly onto columns of a <code>users</code> table. But most people have held more than one job, studied at more than one school, and list more than one way to reach them. Each of those is a <strong>one-to-many</strong> relationship from the user to a collection, and a single row has no natural slot for a collection. Relational designers have three options:</p>
+<p>Take one profile, user 251. Some fields occur exactly once per user: <code>first_name</code>, <code>last_name</code> and <code>summary</code>. They map cleanly onto columns in a <code>users</code> table. But most people have held more than one job and attended more than one school. They also list more than one way to reach them. Each collection has a <strong>one-to-many</strong> relationship with the user. A single row has no natural slot for a collection. Relational designers have three options:</p>
 <ol>
-<li><strong>Normalize into separate tables.</strong> Positions, education and contact info each get a table with a foreign key back to <code>users</code>. This is the traditional design, shown on the left of the diagram below.</li>
-<li><strong>Use structured types or a queryable document column.</strong> SQL:1999 added structured types and arrays, and Oracle, IBM DB2, SQL Server and PostgreSQL support XML and/or JSON columns that the database can query and index inside. Several items live in one row and stay visible to queries.</li>
-<li><strong>Store an opaque blob.</strong> Encode jobs, schools and contacts as JSON or XML text in a plain text column and let the application parse it. Simple, but the database can't look inside, so you can't query or index by school or job title.</li>
+<li><strong>Normalize into separate tables.</strong> Positions, education and contact info each get a table with a foreign key back to <code>users</code>. This traditional design is on the left of the diagram below.</li>
+<li><strong>Use structured types or a queryable document column.</strong> SQL:1999 added structured types and arrays. Oracle, IBM DB2, SQL Server and PostgreSQL support XML and/or JSON columns that the database can query and index inside. Several items live in one row and stay visible to queries.</li>
+<li><strong>Store an opaque blob.</strong> Encode jobs, schools and contacts as JSON or XML text in a plain text column. Let the application parse it. That's simple, but the database can't look inside. You can't query or index by school or job title.</li>
 </ol>
-<p>A document database takes a fourth view: the profile <em>is</em> the record. Positions and education become arrays inside it, contact info becomes a nested object, and the one-to-many relationships form an explicit <strong>tree</strong>.</p>`,
+<p>A document database takes a fourth view: the profile <em>is</em> the record. Positions and education become arrays inside it. Contact info becomes a nested object. The one-to-many relationships form an explicit <strong>tree</strong>.</p>`,
         },
         {
           type: "diagram",
           title: "The same profile as tables and as a tree",
-          caption: "Left: normalized, the profile is spread over four tables linked by foreign keys, and reading it means joining them back together. Right: as a document, the one-to-many parts nest under the user, and the whole tree is one record.",
+          caption: "Left: the normalized profile spreads over four tables linked by foreign keys. Reading it means joining them back together. Right: the one-to-many parts nest under the user in a document. The whole tree is one record.",
           svg: `<svg viewBox="0 0 640 304" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a users table with three child tables positions, education and contact_info pointing back to it. Right: a tree rooted at user 251 with branches positions, education and contact_info">
 <defs>
 <marker id="c2im-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-c2)"/></marker>
@@ -293,20 +298,20 @@ DDIA.registerDeepDive("ch2", {
     "website": "https://okafor.example.dev"
   }
 }`,
-          caption: "Arrays hold the one-to-many parts and a nested object holds the contact links. Notice that <code>region_id</code> and <code>industry_id</code> are already IDs, while each <code>org</code> is a plain string; the next section explains why that difference matters.",
+          caption: "Arrays hold the one-to-many parts, and a nested object holds the contact links. Notice that <code>region_id</code> and <code>industry_id</code> are already IDs. Each <code>org</code> is a plain string. The next section explains why that difference matters.",
         },
         {
           type: "text",
           html: `<h3>Locality: one read instead of a join</h3>
-<p>To render the profile from the normalized schema, the database must either join <code>users</code> with three child tables or answer several separate queries, each of which may touch a different place on disk. The document is one lookup by key, with everything stored together. This property, <strong>locality</strong>, is the document model's main performance argument for tree-shaped data; <a href="#/ch2/learn/locality-and-convergence">Locality, simpler code, and convergence</a> looks at where it stops paying off.</p>
+<p>The normalized schema gives the database two ways to render a profile. It can join <code>users</code> with three child tables, or answer several separate queries. Those queries may touch different places on disk. The document needs one lookup by key, with everything stored together. This property is <strong>locality</strong>, the document model's main performance argument for tree-shaped data. <a href="#/ch2/learn/locality-and-convergence">Locality, simpler code, and convergence</a> shows where it stops paying off.</p>
 <h3>What "impedance mismatch" really means</h3>
-<p>The term is borrowed from electronics, where joining two circuits whose impedances don't match wastes power at the connection. Here the connection is the boundary between objects in memory and rows in tables, and the mismatch has three parts:</p>
+<p>The term comes from electronics. Joining two circuits whose impedances don't match wastes power at the connection. Here, the connection is the boundary between objects in memory and rows in tables. The mismatch has three parts:</p>
 <ul>
-<li><strong>Shape:</strong> objects nest collections inside each other; relations are flat sets of rows.</li>
-<li><strong>Identity:</strong> an object refers to another by memory reference; a row refers to another by a key value.</li>
-<li><strong>Navigation:</strong> code follows a reference (<code>position.company</code>); the database performs a join.</li>
+<li><strong>Shape:</strong> objects nest collections inside each other, while relations are flat sets of rows.</li>
+<li><strong>Identity:</strong> an object uses a memory reference, while a row uses a key value.</li>
+<li><strong>Navigation:</strong> code follows a reference such as <code>position.company</code>, while the database performs a join.</li>
 </ul>
-<p>Object-relational mapping frameworks such as Hibernate (Java) and Active Record (Ruby on Rails) remove most of the boilerplate this translation needs, but they can't make those differences disappear. The best-known symptom is the <strong>N+1 queries problem</strong>:</p>`,
+<p>Object-relational mapping frameworks such as Hibernate for Java and Active Record for Ruby on Rails remove most of the translation boilerplate. They can't make these differences disappear. The best-known symptom is the <strong>N+1 queries problem</strong>:</p>`,
         },
         {
           type: "code",
@@ -322,9 +327,9 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
         },
         {
           type: "text",
-          html: `<p>Loading a collection lazily costs one query; the N comes from touching a lazy association on each element of it. The name counts one query for a list plus one per element, and here there's an extra query for the user, so a profile with 12 positions costs 14 round trips, and a search page showing 20 profiles can cost hundreds. Each query is fast on its own, so nobody notices until latency creeps up under load.</p>
-<p>The fix is a loading strategy, not a new database. Eager loading (<code>includes</code> or <code>preload</code> in Rails, fetch joins or entity graphs in JPA and Hibernate) or batching replaces the per-row lookups with one <code>IN (…)</code> query, and plain SQL can fetch the whole page in a single join. N+1 is a property of lazy loading in an ORM, not a limitation of the relational model.</p>
-<p>JSON brings problems of its own as an encoding, such as ambiguous number precision and no built-in schema; Chapter 4 covers them. And the tree above has a weak spot: it stays clean only while every child belongs to exactly one parent. Look at the <code>org</code> strings. Many profiles name the same employer, and the next section shows how that one shared fact breaks the tree.</p>`,
+          html: `<p>Loading a collection lazily costs one query. The N comes from touching a lazy association on each element. The name counts one query for a list plus one per element. Here there's an extra query for the user too. A profile with 12 positions costs 14 round trips. A search page showing 20 profiles can cost hundreds. Each query is fast on its own, so nobody notices until latency creeps up under load.</p>
+<p>The fix is a loading strategy, not a new database. Eager loading or batching replaces the per-row lookups with one <code>IN (…)</code> query. Rails has <code>includes</code> and <code>preload</code>; JPA and Hibernate have fetch joins and entity graphs. Plain SQL can fetch the whole page in a single join. N+1 comes from lazy loading in an ORM, not from a limitation of the relational model.</p>
+<p>JSON brings encoding problems of its own, such as ambiguous number precision and no built-in schema. Chapter 4 covers them. The tree above has a weak spot too. It stays clean only while every child belongs to exactly one parent. Look at the <code>org</code> strings. Many profiles name the same employer. The next section shows how that one shared fact breaks the tree.</p>`,
         },
         {
           type: "realworld",
@@ -333,28 +338,29 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
               org: "Ruby on Rails / Hibernate",
               title: "N+1 is common enough to have tooling",
               tag: "ORM",
-              html: `<p>Rails provides <code>includes</code>, <code>preload</code> and <code>eager_load</code> to load associations up front, and Hibernate/JPA offer fetch joins and entity graphs. The popular Rails gem Bullet exists specifically to detect N+1 queries during development.</p>`,
+              html: `<p>Rails provides <code>includes</code>, <code>preload</code> and <code>eager_load</code> to load associations up front. Hibernate/JPA offer fetch joins and entity graphs. The popular Rails gem Bullet specifically detects N+1 queries during development.</p>`,
             },
             {
               org: "PostgreSQL",
               title: "Option 2, built in",
               year: "2012–2014",
               tag: "JSON",
-              html: `<p>PostgreSQL added a <code>json</code> type in 9.2 (2012), JSON operators and functions in 9.3 (2013), and the binary, indexable <code>jsonb</code> type in 9.4 (2014). A profile's nested parts can live in one column, with a GIN index serving containment queries such as "profiles listing State University".</p>`,
+              html: `<p>In 2012, PostgreSQL 9.2 added a <code>json</code> type. Version 9.3 added JSON operators and functions in 2013. Version 9.4 added the binary, indexable <code>jsonb</code> type in 2014. A profile's nested parts can live in one column. A GIN index can answer a containment query, such as finding "profiles listing State University".</p>`,
             },
             {
               org: "LinkedIn Espresso",
               title: "A document store at a professional network",
               year: "2013",
               tag: "paper",
-              html: `<p>LinkedIn built Espresso, a distributed document store whose documents follow Avro schemas, described in the SIGMOD 2013 paper "On Brewing Fresh Espresso: LinkedIn's Distributed Data Serving Platform". It shows a document-oriented design serving data at a large professional network.</p>`,
+              html: `<p>LinkedIn built Espresso, a distributed document store whose documents follow Avro schemas. The SIGMOD 2013 paper "On Brewing Fresh Espresso: LinkedIn's Distributed Data Serving Platform" describes it. It shows a document-oriented design serving data at a large professional network.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>A lot of today's tree-versus-tables translation happens in the API layer instead of the ORM. With GraphQL (open-sourced by Facebook in 2015), a client asks for a tree-shaped result, such as a user with positions and each position's company, and per-field resolvers fetch the pieces from tables or other services. Naive resolvers reproduce N+1 one layer up, which is why Facebook's companion DataLoader library batches and caches lookups within a request. Meanwhile JSONB columns have made the "queryable document column" option mainstream, so tables versus documents is often a per-column decision rather than a per-database one.</p>`,
+          html: `<p>Today, much of the tree-versus-tables translation happens in the API layer instead of the ORM. Facebook open-sourced GraphQL in 2015. A GraphQL client can ask for a tree-shaped result, such as a user with positions and each position's company. Per-field resolvers fetch the pieces from tables or other services. Naive resolvers reproduce N+1 one layer up. Facebook's companion DataLoader library avoids that by batching and caching lookups within a request.</p>
+<p>Meanwhile, JSONB columns have made the "queryable document column" option mainstream. Tables versus documents is now often a per-column decision, rather than a per-database one.</p>`,
         },
         {
           type: "tradeoffs",
@@ -377,19 +383,20 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A common pair of questions: "What is the object-relational impedance mismatch?" and then "So would you pick a document database to avoid it?" A strong answer defines the mismatch concretely (shape, identity, navigation), names N+1 with the right arithmetic (1 + 1 + N), and gives the fixes (eager loading, batching, a join) plus how you'd catch it: query logs, APM traces, or a detector like Bullet. Then the nuance: documents remove the translation only for tree-shaped data loaded as a unit. As soon as items are shared between records (employers, tags, other users), you are back to references and joins.</p>`,
+          html: `<p>Expect to define the object-relational impedance mismatch. Then expect a follow-up: would you pick a document database to avoid it? Interviewers are testing whether you can connect the mechanism to the choice. A good answer covers four things. Define the mismatch concretely through shape, identity and navigation. Name N+1 with the right arithmetic: 1 + 1 + N. Give the fixes: eager loading, batching or a join. Add how you'd catch it: query logs, APM traces or a detector like Bullet.</p>
+<p>Then add the nuance. Documents remove translation only for tree-shaped data loaded as a unit. Once employers, tags or other users are shared between records, you're back to references and joins.</p>`,
         },
         {
           type: "quiz",
-          q: "A profile page shows a user with 12 positions, each displaying its company's name. The ORM lazy-loads every association. How many queries does one page view issue, and what would an embedded-document design change?",
+          q: "A profile page shows a user with 12 positions and each company's name. The ORM lazy-loads every association. How many queries does one page view issue? What would an embedded document change?",
           options: [
             "1 query: ORMs always join associations automatically.",
-            "About 14: 1 for the user, 1 that loads the positions collection, then 1 per position for its company (12). An embedded document returns the user and positions in one read, but each company name then becomes a copy stored inside the profile.",
+            "About 14: 1 for the user, 1 for the positions collection, then 1 per position for its company, 12 total. An embedded document returns the user and positions in one read. Each company name then becomes a copy stored inside the profile.",
             "25: one query per position, one per company, plus one for the user.",
             "None after the first view, so the data model doesn't matter.",
           ],
           answer: 1,
-          explain: "Loading a collection lazily is a single query; the N comes from touching one lazy association per element, giving the classic shape of one list query plus one per element, plus the initial user query. Option C is tempting but double-counts: the 12 positions arrive together in one query, not one each. Embedding gives one read with locality, but it buys that by copying shared data (company names) into every profile, which is exactly the problem of the next section. Eager loading or a single SQL join would also fix the query count without changing the data model.",
+          explain: "Loading a collection lazily is one query. The N comes from touching one lazy association per element. So there's one list query, one per element, and the initial user query. Option C double-counts: the 12 positions arrive together in one query, not one each. Embedding gives one read with locality, but copies shared company names into every profile. That's exactly the next section's problem. Eager loading or a single SQL join would also fix the query count without changing the data model.",
         },
       ],
     },
@@ -400,34 +407,37 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
       kicker: "Relational vs document",
       concepts: ["many-to-one-many-to-many", "normalization", "denormalization", "application-side-join"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>People share employers, schools and places, so copying their names into every profile creates trouble when anything changes. Store each shared fact once and use IDs to point to it, then decide who puts the pieces back together.</p>` },
         {
           type: "problem",
-          html: `<p>Why did the profile store <code>region_id</code> rather than a region name? Imagine region were a plain string, like <code>org</code>, typed freehand by every user. Then the same place shows up as "Greater Seattle Area", "Seattle area", "Seattle, WA" and "Greater Seatle Area". You can't tell the many towns called Springfield apart. Renaming a region means rewriting millions of copies. Translating the site means translating every user's free text. And a search for engineers in Washington state has no way to know that Seattle is in it.</p>
-<p>The obvious fix is to store an ID that points to one canonical record: many users point to one region, a <strong>many-to-one</strong> relationship. But that breaks the tree. The region belongs to no single profile, so a document database must either copy it into every profile or store the ID and look it up separately, and without joins in the database, the application does that lookup itself. Data also gets more connected over time, never less: employers become company pages, users recommend each other, and the tree turns into a graph.</p>`,
+          html: `<p>Why did the profile store <code>region_id</code> rather than a region name? Imagine region were a plain string, like <code>org</code>, typed freehand by every user. The same place could appear as "Greater Seattle Area", "Seattle area", "Seattle, WA" and "Greater Seatle Area". You couldn't tell the many towns called Springfield apart. Renaming a region would mean rewriting millions of copies. Translating the site would mean translating every user's free text. A search for engineers in Washington state wouldn't know that Seattle is in it.</p>
+<p>The obvious fix is an ID pointing to one canonical record. Many users point to one region, a <strong>many-to-one</strong> relationship. But that breaks the tree. The region belongs to no single profile. A document database must either copy it into every profile or store the ID and look it up separately. Without database joins, your application does that lookup itself.</p>
+<p>Data gets more connected over time, never less. Employers become company pages, users recommend each other, and the tree turns into a graph.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Anything meaningful to humans that might change belongs in exactly one place, referenced by an ID. That removes duplication (<strong>normalization</strong>), but it means reads need <strong>joins</strong>, which relational databases do natively and early document databases pushed onto application code.</p>`,
+          html: `<p>Anything meaningful to humans that might change belongs in exactly one place, referenced by an ID. That removes duplication, a practice called <strong>normalization</strong>. Reads then need <strong>joins</strong>. Relational databases do them natively; early document databases pushed them into application code.</p>`,
         },
         {
           type: "text",
           html: `<h3>Five reasons to store an ID instead of text</h3>
-<p>This is why sign-up forms offer a dropdown or an autocomplete for region and industry rather than a free-text box. The user picks from a standardized list, the form stores an ID, and you get:</p>
+<p>This is why sign-up forms offer a dropdown or autocomplete for region and industry, not a free-text box. The user picks from a standardized list and the form stores an ID. You get:</p>
 <ul>
 <li><strong>Consistent style and spelling</strong> across all profiles.</li>
 <li><strong>No ambiguity</strong> when several places share a name.</li>
-<li><strong>Easy updates:</strong> the name lives in one place, so when a city is renamed (it happens, often after a political change), one write fixes every profile.</li>
+<li><strong>Easy updates:</strong> the name lives in one place. Cities do get renamed, often after a political change. One write then fixes every profile.</li>
 <li><strong>Localization:</strong> translate the list once, and every profile shows the region in the reader's language.</li>
-<li><strong>Better search:</strong> record once that Seattle is in Washington, and a search for people in Washington finds the Seattle profiles too.</li>
+<li><strong>Better search:</strong> record once that Seattle is in Washington, and a Washington search finds Seattle profiles too.</li>
 </ul>
-<p>Behind all five sits one question: <strong>duplication</strong>. An ID carries no meaning, so nothing ever forces it to change. Names, spellings and labels do change, and when one is copied into many records, every copy has to change with it: extra write work, plus the risk that some copies are missed and the records disagree. That disagreement is called an <strong>update anomaly</strong>, and removing the duplication that causes it is <strong>normalization</strong>. You don't need the textbook normal forms to apply the idea: if you're storing the same value in many places when it could be stored once and referenced, the schema isn't normalized.</p>
+<p>Behind all five sits <strong>duplication</strong>. An ID carries no meaning, so nothing forces it to change. Names, spellings and labels do change, though. Copy one into many records, and every copy must change with it. That's extra write work, and if some copies get missed, the records disagree. That disagreement is an <strong>update anomaly</strong>, and removing the duplication behind it is <strong>normalization</strong>.</p>
+<p>You don't need the textbook normal forms to apply the idea. Suppose you store the same value in many places when you could store it once and reference it. Then the schema isn't normalized.</p>
 <h3>Three shapes of relationship</h3>
-<p><strong>One-to-many:</strong> a user has many positions, and each position belongs to one user. That fits a tree. <strong>Many-to-one:</strong> many users live in one region, or work at one company; the shared record has no single parent, so it doesn't fit a tree. <strong>Many-to-many:</strong> users recommend other users, and people work at many organizations that each employ many people. That's a graph.</p>`,
+<p><strong>One-to-many:</strong> a user has many positions, and each position belongs to one user. That fits a tree. <strong>Many-to-one:</strong> many users live in one region or work at one company. The shared record has no single parent, so it doesn't fit a tree. <strong>Many-to-many:</strong> users recommend other users. People work at many organizations, and each organization employs many people. That's a graph.</p>`,
         },
         {
           type: "diagram",
           title: "When profiles start pointing at things",
-          caption: "Each profile still nests its own positions (one-to-many). But the employer is now a shared entity that many positions point to by ID (many-to-one), and a recommendation links one user's profile to another's (many-to-many). Neither of the last two fits inside a single tree.",
+          caption: "Each profile still nests its own positions: one-to-many. But many positions point to one shared employer by ID: many-to-one. A recommendation links one user's profile to another's: many-to-many. Neither of those last two relationships fits inside a single tree.",
           svg: `<svg viewBox="0 0 640 312" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two profile documents, Ana and Ben, each with a nested position that references the shared organization Acme Corp by id o1; Ben's profile recommends Ana's">
 <defs>
 <marker id="c2mo-c3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-c3)"/></marker>
@@ -464,28 +474,28 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
         {
           type: "text",
           html: `<h3>Who does the join?</h3>
-<p>In a relational database, referring to a region or a company by ID is routine: a foreign key, and a join at read time. Document databases of the book's era had weak join support or none, because one-to-many trees don't need joins. So a many-to-one reference meant an <strong>application-side join</strong>: fetch the profile, collect its org IDs, fetch those orgs in a second request, and stitch the results together in code. Small, slow-changing lists such as regions and industries can be cached in application memory to save the round trip, but the work of joining has still moved out of the database and into your code.</p>
-<p>The pressure only grows. Once organizations and schools become entities with their own pages (a logo, a news feed), a position should reference the organization rather than hold its name as a string. Add recommendations, where one user endorses another and the page must show the recommender's <em>current</em> name and photo, and you have a many-to-many relationship between users. Data that started as a forest of independent trees is now a web of references.</p>
-<p>The visualization below puts the choices side by side: six profile documents on the left (with employer names embedded, or with references), and the same data as three normalized tables on the right.</p>`,
+<p>In a relational database, referring to a region or company by ID is routine. You use a foreign key and join at read time. Document databases of the book's era had weak join support or none, because one-to-many trees don't need joins. A many-to-one reference therefore meant an <strong>application-side join</strong>. Fetch the profile and collect its org IDs. Fetch those orgs in a second request, then stitch the results together in code. Small, slow-changing lists such as regions and industries can be cached in application memory to save the round trip. Even then, the joining work has moved from the database into your code.</p>
+<p>The pressure only grows. Organizations and schools become entities with their own pages, a logo and a news feed. A position should then reference the organization instead of holding its name as a string. Now add recommendations. One user endorses another, and the page must show the recommender's <em>current</em> name and photo. That's a many-to-many relationship between users. Data that started as independent trees is now a web of references.</p>
+<p>The visualization below puts the choices side by side. On the left are six profile documents, using embedded employer names or references. On the right is the same data in three normalized tables.</p>`,
         },
         {
           type: "viz",
           id: "ch2/normalize-or-embed",
           title: "Embed or reference?",
-          caption: "Pick an operation and press <b>▶ Run</b>: <b>Load Ana's profile</b>, then <b>Rename Acme</b> with <b>Crash mid-write</b> switched on, then <b>Who worked at Acme?</b>; repeat with <b>Reference ids</b>. Notice that embedding wins the load (1 read against 5 joined rows), but the crash leaves two profiles still saying \"Acme Corp\" (and the reverse query, searching for the new name, silently skips them), while the relational row and the reference design rename with one write that can't be half-done.",
+          caption: "Pick an operation and press <b>▶ Run</b>. First <b>Load Ana's profile</b>. Then <b>Rename Acme</b> with <b>Crash mid-write</b> switched on. Then <b>Who worked at Acme?</b> Repeat all of it with <b>Reference ids</b>. Notice that embedding wins the load: 1 read against 5 joined rows. The crash leaves two profiles still saying \"Acme Corp\". The reverse query searches for the new name and silently skips them. The relational row and the reference design rename with one write that can't be half-done.",
         },
         {
           type: "text",
           html: `<p>The four experiments tell the whole story:</p>
 <ul>
-<li><strong>Load a profile.</strong> Embedding wins: one document, one read, against five rows from three tables joined together. With references, your code makes a second request for the organizations: the application-side join.</li>
-<li><strong>Rename Acme.</strong> Normalization wins: one write to one row. The embedded design must find and rewrite every copy, 4 of 6 profiles here and potentially millions in production.</li>
-<li><strong>Crash mid-rename.</strong> Two profiles say "Acme Inc" and two still say "Acme Corp": the update anomaly, made visible. An update that spans several documents isn't atomic unless you wrap it in a transaction.</li>
-<li><strong>Who worked at Acme?</strong> Profiles are trees rooted at users, so the reverse question scans them, unless you index the embedded field. After a half-done rename it's worse: a search for "Acme Inc" silently misses the profiles that still say "Acme Corp". Real document databases support that (a MongoDB multikey index covers every element of an array such as <code>positions.org_id</code>); the demo just has no such index, and in production you have to plan for one.</li>
+<li><strong>Load a profile.</strong> Embedding wins: one document and one read, against five rows joined from three tables. With references, your code makes a second request for the organizations. That's the application-side join.</li>
+<li><strong>Rename Acme.</strong> Normalization wins: one write to one row. The embedded design must find and rewrite every copy. That's 4 of 6 profiles here, and potentially millions in production.</li>
+<li><strong>Crash mid-rename.</strong> Two profiles say "Acme Inc" and two still say "Acme Corp". That's the update anomaly, made visible. An update spanning several documents isn't atomic unless you wrap it in a transaction.</li>
+<li><strong>Who worked at Acme?</strong> Profiles are trees rooted at users, so the reverse question scans them unless you index the embedded field. After a half-done rename, it's worse. Searching for "Acme Inc" silently misses profiles that still say "Acme Corp". Real document databases support that index. A MongoDB multikey index covers every array element, such as <code>positions.org_id</code>. The demo just has no such index. In production, you have to plan for one.</li>
 </ul>
 <h3>Denormalization is a trade, not a sin</h3>
-<p>None of this means "never copy". <strong>Denormalization</strong>, storing a copy on purpose, is a legitimate read optimization: keep the org ID, and next to it a copy of the display name and logo URL, so the profile page renders without a join. MongoDB's data-modeling guidance calls this the <em>extended reference</em> pattern. It works best for fields that rarely change and are only displayed.</p>
-<p>Be clear about what you bought, though. A denormalized copy is a cache. It goes stale when the source changes, every rename fans out into many writes, and something has to keep the copies in step: a background job, or better, change data capture from the source of truth (Chapter 11) feeding derived views (Chapter 12). Updating several records together safely is the job of multi-record transactions (Chapter 7).</p>`,
+<p>None of this means "never copy". <strong>Denormalization</strong> means storing a copy on purpose, and it's a legitimate way to speed up reads. Keep the org ID, plus a copy of the display name and logo URL. The profile page can then render without a join. MongoDB's data-modeling guidance calls this the <em>extended reference</em> pattern. It works best for fields that rarely change and are only displayed.</p>
+<p>Be clear about what you bought, though. A denormalized copy is a cache. It goes stale when the source changes, and every rename fans out into many writes. Something must keep the copies in step. That could be a background job. Better options include change data capture from the source of truth (Chapter 11), which feeds derived views (Chapter 12). Multi-record transactions in Chapter 7 update several records together safely.</p>`,
         },
         {
           type: "compare",
@@ -515,26 +525,27 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
               org: "Wikidata",
               title: "IDs at planetary scale",
               tag: "knowledge base",
-              html: `<p>Every Wikidata entity has a language-independent identifier (Q42 is Douglas Adams), and labels in many languages hang off that single ID. Localization and renames happen in one place, which is the book's argument for standardized lists, applied to a whole encyclopedia.</p>`,
+              html: `<p>Every Wikidata entity has a language-independent identifier. For example, Q42 is Douglas Adams. Labels in many languages hang off that single ID. Localization and renames happen in one place. That's the book's argument for standardized lists, applied to a whole encyclopedia.</p>`,
             },
             {
               org: "Amazon DynamoDB",
               title: "Single-table design",
               tag: "denormalization",
-              html: `<p>DynamoDB's "single-table design", popularized by AWS re:Invent talks and Alex DeBrie's <em>The DynamoDB Book</em> (2020), stores differently typed items that are read together under one partition key, so a single Query returns a pre-joined "item collection". It's denormalization designed around access patterns known in advance.</p>`,
+              html: `<p>DynamoDB's "single-table design" was popularized by AWS re:Invent talks and Alex DeBrie's <em>The DynamoDB Book</em> (2020). It stores differently typed items that are read together under one partition key. A single Query then returns a pre-joined "item collection". It's denormalization designed around access patterns known in advance.</p>`,
             },
             {
               org: "Apache Cassandra",
               title: "Query-first modeling",
               tag: "wide-column",
-              html: `<p>Cassandra's data-modeling guidance starts from the queries: design one table per query and denormalize data across those tables, because CQL has no joins. The cost is that every write must update each table that holds a copy.</p>`,
+              html: `<p>Cassandra's data-modeling guidance starts from the queries. Design one table per query and denormalize data across those tables, because CQL has no joins. The cost: every write must update each table that holds a copy.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Document databases have since conceded that many-to-one data needs joins in the database. MongoDB added the <code>$lookup</code> stage (a left outer join inside the aggregation pipeline) in 3.2 (2015) and the recursive <code>$graphLookup</code> in 3.4 (2016), then multi-document ACID transactions in 4.0 (2018) for replica sets and 4.2 (2019) for sharded clusters. A rename that touches many embedded copies can now be made all-or-nothing, at a cost in throughput. The modern question is no longer whether you can join, but which access patterns should pay for it.</p>`,
+          html: `<p>Document databases have since conceded that many-to-one data needs database joins. In 2015, MongoDB 3.2 added <code>$lookup</code>, a left outer join inside the aggregation pipeline. Version 3.4 added the recursive <code>$graphLookup</code> in 2016. MongoDB 4.0 added multi-document ACID transactions for replica sets in 2018. MongoDB 4.2 added them for sharded clusters in 2019.</p>
+<p>A rename touching many embedded copies can now be all-or-nothing, at a cost in throughput. The question is no longer whether you can join. It's which access patterns should pay for it.</p>`,
         },
         {
           type: "tradeoffs",
@@ -557,24 +568,26 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
         {
           type: "callout",
           tone: "mistake",
-          html: `<p>Two embedding mistakes are especially common. The first is embedding <strong>mutable shared entities</strong>: employer names, product prices, user avatars and display names. They look like static strings on day one and turn into a fan-out rewrite, and a source of disagreeing copies, the first time they change. The second is embedding <strong>unbounded arrays</strong>, such as every comment inside the post document or every event inside the user document. The document grows with each write, every read drags the whole history along, and eventually it hits a hard ceiling (MongoDB caps a document at 16 MB; <a href="#/ch2/learn/locality-and-convergence">Locality, simpler code, and convergence</a> shows the fix).</p>`,
+          html: `<p>Two embedding mistakes are especially common. The first is embedding <strong>mutable shared entities</strong>: employer names, product prices, user avatars and display names. They look like static strings on day one. The first change turns them into a fan-out rewrite and a source of disagreeing copies.</p>
+<p>The second is embedding <strong>unbounded arrays</strong>. Imagine every comment inside a post document, or every event inside a user document. The document grows with each write. Every read drags the whole history along, until the document hits a hard ceiling. MongoDB caps a document at 16 MB. <a href="#/ch2/learn/locality-and-convergence">Locality, simpler code, and convergence</a> shows the fix.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design the storage for a professional-network profile" is a classic, and interviewers want you to classify each relationship before you name a database. A strong answer: positions, education and contact links are one-to-many and read with the profile, so embed them (or use a JSON column). Companies, schools, regions and skills are many-to-one, so reference them by ID, perhaps with a denormalized display name. Recommendations and connections are many-to-many, so model them as their own records or edges, indexed in both directions. Then volunteer the costs: who updates the copied names when a company rebrands (change data capture or a background job), how "who worked at X?" is indexed, and whether that update must be atomic.</p>`,
+          html: `<p>"Design the storage for a professional-network profile" is a classic. Interviewers want you to classify each relationship before naming a database. A good answer sorts them one by one. Positions, education and contact links are one-to-many and read with the profile, so embed them or use a JSON column. Companies, schools, regions and skills are many-to-one. Reference them by ID, perhaps with a denormalized display name. Recommendations and connections are many-to-many. Model those as their own records or edges, indexed in both directions.</p>
+<p>Then volunteer the costs. Say who updates copied names after a company rebrands: change data capture or a background job. Explain how "who worked at X?" is indexed, and whether that update must be atomic.</p>`,
         },
         {
           type: "quiz",
           q: "You copied each employer's name into 50 million profile documents. One employer rebrands. What is the core problem?",
           options: [
             "The documents grow larger.",
-            "The name is a many-to-one fact stored 50 million times: you must find and rewrite every copy, and if the job dies partway, profiles disagree. A normalized design stores it once and can't have that anomaly.",
+            "The name is a many-to-one fact stored 50 million times. You must find and rewrite every copy. If the job dies partway, profiles disagree. A normalized design stores it once and can't have that anomaly.",
             "JSON can't represent a renamed string.",
             "The rebrand invalidates every index on the collection.",
           ],
           answer: 1,
-          explain: "Duplicating human-meaningful, changeable data turns one logical update into many physical ones, with no atomicity unless you add a multi-document transaction. Option D is tempting because index entries holding the old name do have to change, but that's a symptom of the copies, not the core problem, and indexes on other fields are untouched. Option A is false: a rename barely changes document size.",
+          explain: "Duplicating changeable, human-meaningful data turns one logical update into many physical ones. Without a multi-document transaction, those updates aren't atomic. Option D is tempting because index entries holding the old name must change. That's a symptom of the copies, not the core problem. Indexes on other fields are untouched. Option A is false: a rename barely changes document size.",
         },
       ],
     },
@@ -585,26 +598,27 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
       kicker: "History",
       concepts: ["hierarchical-model", "codasyl-network-model", "access-path"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Today's document stores look a lot like database systems from the 1960s. The old systems taught us that someone must choose how to find data, and that choice should not fill your code.</p>` },
         {
           type: "problem",
-          html: `<p>Picture a business system in 1975 built on a navigational database (an illustrative scenario). The billing program reaches an invoice by starting at a customer record and following a chain of links, a route its programmer picked and hard-coded. Then someone asks a new question: "which customers bought product X last quarter?" If no chain of links leads there conveniently, there's no query to write. A programmer must write a new navigation program, or the schema must grow new links, and every program that walks the old ones has to be checked.</p>
-<p>IBM's IMS had an even more basic limit. It stored data as trees of nested records, much like JSON documents, so a record that belongs to two parents (a course taken by many students) had to be duplicated or cross-referenced by hand, with no joins to help. The network model fixed the sharing by letting a record have several parents, but kept the hand navigation. The relational model attacked the real problem: <em>who</em> chooses the route to the data.</p>`,
+          html: `<p>Picture a business system in 1975 built on a navigational database. This scenario is illustrative. The billing program reaches an invoice by starting at a customer record and following a chain of links. Its programmer picked and hard-coded that route. Then someone asks, "which customers bought product X last quarter?" If no convenient chain of links leads there, there's no query to write. A programmer must write a new navigation program. Or the schema must grow new links, and every program using the old ones must be checked.</p>
+<p>IBM's IMS had an even more basic limit. It stored data as trees of nested records, much like JSON documents. A record with two parents, such as a course taken by many students, didn't fit. Developers had to duplicate it or cross-reference it by hand, with no joins to help. The network model let a record have several parents. That fixed the sharing problem but kept the hand navigation. The relational model attacked the real problem: <em>who</em> chooses the route to the data.</p>`,
         },
         {
           type: "idea",
-          html: `<p>The network model made the programmer choose and hand-code the <strong>access path</strong>; the relational model handed that job to a <strong>query optimizer</strong> that is built once and benefits every application. That, more than tables as such, is why relational won, and it's the lesson document and graph databases had to relearn.</p>`,
+          html: `<p>The network model made the programmer choose and hand-code the <strong>access path</strong>. The relational model gave that job to a <strong>query optimizer</strong>, built once for every application's benefit. That, more than tables themselves, is why relational won. Document and graph databases had to relearn the lesson.</p>`,
         },
         {
           type: "text",
           html: `<h3>The hierarchical model: everything is a tree</h3>
-<p>IBM built its Information Management System (IMS) for stock-keeping in the Apollo space program and began selling it in 1968; through the 1970s it was the leading database for business data processing. Its <strong>hierarchical model</strong> stores everything as trees: records nest inside records, and every record has exactly one parent. If that sounds familiar, it should: structurally it's very close to a JSON document.</p>
-<p>IMS had a document database's strengths and weaknesses: nesting suits one-to-many data, many-to-many data has no natural home, and there were no joins to fall back on. A course taken by many students has many parents, which a tree can't express, so developers chose between duplicating the course under every student (and keeping the copies consistent) or storing references and resolving them by hand. Developers met the same problems again with document databases decades later.</p>
-<p>Two rival fixes emerged, the <strong>network model</strong> and the <strong>relational model</strong>, and the debate between their camps ran through much of the 1970s. The diagram contrasts all three on the same students-and-courses data.</p>`,
+<p>IBM built its Information Management System (IMS) for stock-keeping in the Apollo space program. It began selling IMS in 1968. Through the 1970s, it was the leading database for business data processing. Its <strong>hierarchical model</strong> stores everything as trees. Records nest inside records, and every record has exactly one parent. Structurally, that's very close to a JSON document.</p>
+<p>IMS had a document database's strengths and weaknesses. Nesting suits one-to-many data, but many-to-many data has no natural home. There were no joins to fall back on. A course taken by many students has many parents, which a tree can't express. Developers could duplicate the course under every student and keep the copies consistent. Or they could store references and resolve them by hand. Document databases hit the same problems decades later.</p>
+<p>Two rival fixes emerged: the <strong>network model</strong> and the <strong>relational model</strong>. Their camps debated through much of the 1970s. The diagram contrasts all three models on the same students-and-courses data.</p>`,
         },
         {
           type: "diagram",
           title: "Three answers to \"a course has many students\"",
-          caption: "Hierarchical: one parent per record, so the shared course is copied. Network: the course has several parents, but a program reaches it by walking a path its author chose. Relational: the data is laid out in plain tables, and the optimizer chooses the path for each query.",
+          caption: "Hierarchical: one parent per record, so the shared course is copied. Network: the course can have several parents, but a program walks a path chosen by its author. Relational: plain tables hold the data, and the optimizer chooses each query's path.",
           svg: `<svg viewBox="0 0 640 276" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hierarchical model duplicates a shared course under each student; network model links one course to two students and navigates by a programmer-chosen path; relational model has tables and a query optimizer that picks paths">
 <defs>
 <marker id="c2rh-c2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-c2)"/></marker>
@@ -663,9 +677,10 @@ for job in user.positions:         # query 2:  SELECT * FROM positions WHERE use
         {
           type: "text",
           html: `<h3>The network model: many parents, navigated by hand</h3>
-<p>The network model came out of the Conference on Data Systems Languages (<strong>CODASYL</strong>), and several vendors built databases to its standard. It loosens the hierarchy's one rule: a record may have several parents. A single "Greater Seattle Area" record can be linked to every user who lives there, so many-to-one and many-to-many relationships become expressible without copies.</p>
-<p>Those links weren't key values looked up at query time; they were closer to pointers, just persisted on disk. To get to a record, a program started at a root record and walked chains of links until it arrived, and that route is called the <strong>access path</strong>. A CODASYL program steered a cursor: loop over a list of records, follow a link, loop again. The system tracked the current record of each type (its "currency"), so what a command did depended on where the cursor happened to be. With many-to-many relationships, several routes lead to the same record, and the programmer had to keep track of all of them in their head.</p>
-<p>On the limited hardware of the 1970s this was efficient, and queries along existing paths were concise and fast. The trouble was change. A new kind of question, or a schema change that altered the paths, meant finding and rewriting the hand-written navigation code that depended on them. Here is the flavor of it, for the question from the opening scenario:</p>`,
+<p>The network model came out of the Conference on Data Systems Languages (<strong>CODASYL</strong>). Several vendors built databases to its standard. It loosens the hierarchy's one rule: a record may have several parents. One "Greater Seattle Area" record can link to every user who lives there. Many-to-one and many-to-many relationships no longer need copies.</p>
+<p>Those links weren't key values looked up at query time. They were closer to pointers persisted on disk. To reach a record, a program started at a root and walked chains of links. That route is the <strong>access path</strong>. A CODASYL program steered a cursor: loop over records, follow a link, then loop again.</p>
+<p>The system tracked the current record of each type, called its "currency". What a command did depended on where the cursor happened to be. With many-to-many relationships, several routes could lead to the same record. The programmer had to keep track of all of them.</p>
+<p>On the limited hardware of the 1970s, this was efficient. Queries along existing paths were concise and fast. The trouble was change. A new kind of question or a schema change altered the paths. Programmers then had to find and rewrite the navigation code that depended on them. Here's the flavor of it, using the opening scenario's question:</p>`,
         },
         {
           type: "code",
@@ -701,17 +716,19 @@ JOIN products p    ON p.id = l.product_id
 WHERE p.code = 'X'
   AND o.order_date >= DATE '1975-07-01'
   AND o.order_date <  DATE '1975-10-01';`,
-          caption: "The SQL names the tables and the conditions, and nothing else. Whether to start from product X or from the customers, and which indexes to use, is the optimizer's decision.",
+          caption: "The SQL names only the tables and conditions. The optimizer decides whether to start from product X or the customers, and which indexes to use.",
         },
         {
           type: "text",
-          html: `<p>Notice what the pseudocode bakes in. It starts from customers because that's the path its author chose, and visits every recent order to answer a question about one product. If an administrator adds a faster route from products to their order lines tomorrow, this program won't use it until someone rewrites it.</p>
+          html: `<p>Notice what the pseudocode bakes in. It starts from customers because that's the path its author chose. It visits every recent order to answer a question about one product. An administrator might add a faster route from products to their order lines tomorrow. This program still won't use it until someone rewrites the code.</p>
 <h3>The relational model: data in the open</h3>
-<p>Codd's answer was to put every piece of data in plain view. A table is just a set of rows, with no nesting to descend and no chains of links to walk. Any rows can be selected by any condition, starting from any table, and a new row needs no links to be wired up when it's inserted.</p>
-<p>Somebody still has to decide how to execute a query: which table to read first, which indexes to use, which join algorithm to run. In a relational database that somebody is the <strong>query optimizer</strong>, and its choices <em>are</em> the access path, made automatically and remade when the data or the indexes change. To support a new kind of query, you declare a new index; the optimizer considers it for every query and uses it whenever its statistics say that's cheaper, with no change to application code. (<a href="#/ch2/learn/declarative-queries">Say what, not how</a> looks at how it decides.)</p>
-<p>A general-purpose optimizer is hard to build, and the optimizers in major relational databases represent decades of research and engineering. But it's built once, and every application on that database benefits. That's the deep reason relational won: <strong>data independence</strong>, separating what you ask from how it's found.</p>
+<p>Codd's answer was to put every piece of data in plain view. A table is just a set of rows, with no nested levels to descend or chains of links to walk. Any rows can be selected by any condition, starting from any table. Inserting a row needs no links to be wired up.</p>
+<p>Somebody still has to decide how to execute a query. Which table comes first? Which indexes and join algorithm should it use? In a relational database, the <strong>query optimizer</strong> decides. Its choices <em>are</em> the access path, chosen automatically and revised when data or indexes change.</p>
+<p>To support a new kind of query, declare a new index. The optimizer considers it for every query. When its statistics say the index is cheaper, it uses it without application code changes. <a href="#/ch2/learn/declarative-queries">Say what, not how</a> explains how it decides.</p>
+<p>A general-purpose optimizer is hard to build. Those in major relational databases embody decades of research and engineering. But each is built once, and every application on that database benefits. That's the deep reason relational won: <strong>data independence</strong>. What you ask is separate from how it's found.</p>
 <h3>Where do document databases sit?</h3>
-<p>Document databases went back to the hierarchical model in one respect: they store nested one-to-many records (positions, education) inside the parent rather than in separate tables. For many-to-one and many-to-many relationships, though, they do what relational databases do: refer to the other record by a unique identifier (a foreign key in one, a document reference in the other) and resolve it at read time with a join or follow-up queries. They did not adopt CODASYL's pointer navigation. Graph databases look the most like CODASYL at first glance, but they differ in four important ways, set out in <a href="#/ch2/learn/triples-and-datalog">Graphs as facts</a>.</p>`,
+<p>Document databases revived one part of the hierarchical model: they nest one-to-many records, such as positions and education, inside the parent instead of in separate tables. For many-to-one and many-to-many relationships, though, they do what relational databases do. A record refers to another by a unique identifier: a foreign key in one, a document reference in the other. A join or follow-up queries resolve it at read time. They did not adopt CODASYL's pointer navigation.</p>
+<p>Graph databases look most like CODASYL at first glance. But they differ in four important ways, covered in <a href="#/ch2/learn/triples-and-datalog">Graphs as facts</a>.</p>`,
         },
         {
           type: "compare",
@@ -747,28 +764,28 @@ WHERE p.code = 'X'
               title: "Not just history",
               year: "1968",
               tag: "hierarchical",
-              html: `<p>IMS was built for the Apollo program's stock-keeping and first released commercially in 1968. IBM still sells and supports it on its mainframes, where it is used by large organizations such as banks and insurers, so hierarchical databases are not purely a museum piece.</p>`,
+              html: `<p>IMS was built for the Apollo program's stock-keeping and first released commercially in 1968. IBM still sells and supports it on mainframes. Large organizations such as banks and insurers use it there. Hierarchical databases are not purely museum pieces.</p>`,
             },
             {
               org: "Charles Bachman / GE",
               title: "IDS and the CODASYL standard",
               year: "1960s",
               tag: "network",
-              html: `<p>Bachman designed the Integrated Data Store (IDS) at General Electric in the 1960s, and it strongly influenced the CODASYL network-model standard. Navigating records by following links was his idea of how programmers should work with databases.</p>`,
+              html: `<p>Bachman designed the Integrated Data Store (IDS) at General Electric in the 1960s. It strongly influenced the CODASYL network-model standard. He thought programmers should work with databases by navigating records through links.</p>`,
             },
             {
               org: "IBM System R",
               title: "Access path selection, automated",
               year: "1979",
               tag: "paper",
-              html: `<p>IBM's System R project produced one of the first SQL implementations and the first widely cited cost-based optimizer, described in Selinger et al., "Access Path Selection in a Relational Database Management System" (SIGMOD 1979). The paper's title names this section's idea exactly.</p>`,
+              html: `<p>IBM's System R project produced one of the first SQL implementations. It also produced the first widely cited cost-based optimizer. Selinger et al. described it in "Access Path Selection in a Relational Database Management System" (SIGMOD 1979). The paper's title names this section's idea exactly.</p>`,
             },
             {
               org: "Stonebraker's essays",
               title: "What goes around comes around",
               year: "2005, 2024",
               tag: "essay",
-              html: `<p>Stonebraker and Hellerstein's "What Goes Around Comes Around" (2005) reviewed some 35 years of data-model proposals and concluded that most re-proposed old ideas. The 2024 follow-up by Stonebraker and Pavlo extended the argument to document, key-value and graph systems.</p>`,
+              html: `<p>Stonebraker and Hellerstein's "What Goes Around Comes Around" (2005) reviewed some 35 years of data-model proposals. They concluded that most re-proposed old ideas. Stonebraker and Pavlo's 2024 follow-up extended the argument to document, key-value and graph systems.</p>`,
             },
           ],
         },
@@ -776,19 +793,20 @@ WHERE p.code = 'X'
           type: "callout",
           tone: "history",
           title: "Two Turing Awards, two worldviews",
-          html: `<p>Both sides of this debate won computing's highest prize. Charles Bachman received the 1973 Turing Award for his work on database technology, and titled his lecture "The Programmer as Navigator": the programmer steering through the database along chains of records. Edgar Codd received the award in 1981 for the relational model, whose whole point was that the programmer shouldn't have to navigate at all. The tension resurfaces whenever a new system asks developers to fix their access patterns up front.</p>`,
+          html: `<p>Both sides of this debate won computing's highest prize. Charles Bachman received the 1973 Turing Award for his work on database technology. He titled his lecture "The Programmer as Navigator", meaning the programmer steers through the database along chains of records. Edgar Codd received the award in 1981 for the relational model. Its whole point was that programmers shouldn't have to navigate at all. The tension resurfaces whenever a new system asks developers to fix their access patterns up front.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Are document databases repeating the mistakes of IMS?" is a favorite senior-level question because no slogan answers it. A strong answer is <em>partly</em>. They share IMS's strength (nested one-to-many data with good locality) and its weakness (shared, many-to-many data needs copies or references). But they reference by ID rather than by pointer, resolve references with joins or follow-up queries, support secondary indexes and declarative queries, and have added <code>$lookup</code> and transactions over time. Close on the lasting lesson: systems in which the database, not the programmer, chooses how to find the data adapt far better to new questions.</p>`,
+          html: `<p>"Are document databases repeating the mistakes of IMS?" is a favorite senior-level question because no slogan answers it. Interviewers want you to weigh the resemblance and the differences. A good answer starts with <em>Partly.</em> Document databases share IMS's strength: nested one-to-many data with good locality. They also share its weakness: shared, many-to-many data needs copies or references.</p>
+<p>But documents reference by ID, not by pointer, and joins or follow-up queries resolve those references. These databases support secondary indexes and declarative queries too, and over time they added <code>$lookup</code> and transactions. Here's the lasting lesson. When the database chooses how to find data instead of the programmer, systems adapt far better to new questions.</p>`,
         },
         {
           type: "quiz",
           q: "Why did the relational model beat CODASYL, even though CODASYL queries could be very fast?",
           options: [
             "Relational databases used less disk space.",
-            "In CODASYL the programmer chose access paths in code, so new queries or schema changes meant rewriting navigation; a relational optimizer chooses paths automatically, and a new index can benefit queries without changing them.",
+            "In CODASYL, programmers chose access paths in code. New queries or schema changes meant rewriting navigation. A relational optimizer chooses paths automatically. A new index can benefit queries without changing them.",
             "CODASYL couldn't represent many-to-many relationships.",
             "SQL was standardized before CODASYL.",
           ],
@@ -804,26 +822,27 @@ WHERE p.code = 'X'
       kicker: "Relational vs document",
       concepts: ["schema-on-read-vs-schema-on-write"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Flexible storage lets you change a record's shape without a migration, but old records keep their old shape. The structure doesn't disappear: it moves into every program that reads the data.</p>` },
         {
           type: "problem",
-          html: `<p>Your app stores each user's full name in a single <code>name</code> field, and now product wants separate first and last names. In a relational database that's a migration: <code>ALTER TABLE</code> to add the columns, then an <code>UPDATE</code> that rewrites every row to fill them in. On a large MySQL table in the early 2010s, the <code>ALTER</code> alone could rebuild the whole table and take hours, which is why GitHub and Percona built tools to run schema changes online.</p>
-<p>In a document database you simply start writing the new shape. But the old documents are still there in the old shape, and every program that reads them has to cope, including the analytics job another team wrote last year that you've never seen. So-called schemaless stores still have a schema. It's implicit, and it's enforced (or not) by every reader instead of by the database.</p>`,
+          html: `<p>Your app stores each user's full name in one <code>name</code> field. Now product wants separate first and last names. In a relational database, that's a migration. Use <code>ALTER TABLE</code> to add the columns, then <code>UPDATE</code> to fill them in by rewriting every row. On a large MySQL table in the early 2010s, the <code>ALTER</code> alone could rebuild the whole table and take hours. That's why GitHub and Percona built tools to run schema changes online.</p>
+<p>In a document database, you simply start writing the new shape. But old documents still have the old shape. Every program that reads them must cope. That includes the analytics job another team wrote last year, which you've never seen. So-called schemaless stores still have a schema. It's implicit, enforced or not by every reader instead of the database.</p>`,
         },
         {
           type: "idea",
-          html: `<p><strong>Schema-on-write</strong> enforces structure when data enters, so bad data fails loudly and early, and every change needs a migration. <strong>Schema-on-read</strong> accepts anything and interprets it later, so change is cheap, but every reader inherits every shape ever written.</p>`,
+          html: `<p><strong>Schema-on-write</strong> checks structure when data enters. Bad data fails loudly and early, but every change needs a migration. <strong>Schema-on-read</strong> accepts anything and interprets it later. Change is cheap, but every reader inherits every shape ever written.</p>`,
         },
         {
           type: "text",
           html: `<h3>Two names for where the schema lives</h3>
-<p>Document databases are often called <em>schemaless</em>, but the word misleads. The code that reads the data almost always assumes some structure: it expects a <code>first_name</code> to exist and to be a string. The schema is there; the questions are where it lives and when it's checked.</p>
+<p>Document databases are often called <em>schemaless</em>, but the word misleads. Code that reads the data almost always assumes some structure. It expects <code>first_name</code> to exist and be a string. The schema is there. The real questions are where it lives and when it's checked.</p>
 <ul>
-<li><strong>Schema-on-write</strong> (the traditional relational approach): the schema is explicit and declared in the database, and every write is checked against it. Data that doesn't conform is rejected.</li>
-<li><strong>Schema-on-read</strong> (the document approach): the structure is implicit and only interpreted when the data is read. The database stores whatever it's given.</li>
+<li><strong>Schema-on-write</strong> is the traditional relational approach. The schema is explicit and declared in the database. Every write is checked against it, and nonconforming data is rejected.</li>
+<li><strong>Schema-on-read</strong> is the document approach. The structure is implicit and interpreted only when data is read. The database stores whatever it's given.</li>
 </ul>
-<p>The closest analogy is type checking in programming languages: schema-on-write is like static, compile-time checking, and schema-on-read is like dynamic, runtime checking. Programmers have argued about which is better for decades, and the honest answer is that it depends on the situation. The same goes here.</p>
+<p>The closest analogy is type checking in programming languages. Schema-on-write resembles static, compile-time checking, and schema-on-read resembles dynamic, runtime checking. Programmers have argued for decades about which is better, and the honest answer is that it depends on the situation. The same goes here.</p>
 <h3>The same change, both ways</h3>
-<p>In a document database, new code simply writes documents with the new fields, and every reader handles documents written before the change:</p>`,
+<p>In a document database, new code simply writes documents with the new fields. Every reader handles documents written before the change:</p>`,
         },
         {
           type: "code",
@@ -852,29 +871,34 @@ UPDATE users SET first_name = split_part(name, ' ', 1);  -- slow: rewrites every
         },
         {
           type: "text",
-          html: `<p>The two SQL statements cost very different amounts. <code>ADD COLUMN</code> without a default is usually a quick metadata change: the database records the new column in its catalog and treats existing rows as NULL. The <code>UPDATE</code> is slow on any database because it rewrites every row; on a billion-row table, run as one statement, it means hours of I/O, a huge transaction and a flood of replication traffic. When the book was written, MySQL was the notable exception: it rebuilt the entire table for many <code>ALTER</code>s, including adding a column, which could mean minutes or hours of disruption on a big table, so teams used external tools to work around it.</p>
-<p>There's also a middle path: skip the backfill, leave the new column NULL for old rows, and fill it in at read time, exactly as the document code does. That's schema-on-read, practiced inside a relational database.</p>
-<p>The visualization runs both designs side by side on the same events. Ship the new version, write a few users, run the reader, and then make a write with a typo in it.</p>`,
+          html: `<p>The two SQL statements cost very different amounts. <code>ADD COLUMN</code> without a default is usually a quick metadata change. The database records the new column in its catalog and treats existing rows as NULL.</p>
+<p>The <code>UPDATE</code> is slow on any database because it rewrites every row. Run it as one statement on a billion-row table, and you get hours of I/O. You also get a huge transaction and a flood of replication traffic.</p>
+<p>When the book was written, MySQL was the notable exception for <code>ADD COLUMN</code>. Many <code>ALTER</code>s, including adding a column, rebuilt the entire table. A big table could face minutes or hours of disruption. Teams used external tools to work around that.</p>
+<p>There's also a middle path. Skip the backfill and leave the new column NULL for old rows. Fill it at read time, exactly as the document code does. That's schema-on-read inside a relational database.</p>
+<p>The visualization runs both designs side by side on the same events. Ship the new version and write a few users. Run the reader, then make a write with a typo.</p>`,
         },
         {
           type: "viz",
           id: "ch2/schema-on-read",
           title: "Where does the schema live?",
-          caption: "Try <b>Ship v2</b>, then <b>+ Write user</b>, then <b>▶ Run reader</b> with <b>Reader handles old {name} docs</b> off, then on; finish with <b>+ Buggy write (typo)</b> and run the reader again. Notice that the table pays up front (a migration rewrites every row) and rejects the typo at the writer, while the document store accepts every shape and its errors surface later, in the reader.",
+          caption: "Try <b>Ship v2</b>, then <b>+ Write user</b>. Next, press <b>▶ Run reader</b> with <b>Reader handles old {name} docs</b> off, then on. Finish with <b>+ Buggy write (typo)</b> and run the reader again. Notice that the table pays up front: a migration rewrites every row. It rejects the typo at the writer. The document store accepts every shape, so its errors surface later, in the reader.",
         },
         {
           type: "text",
-          html: `<p>Two things stand out. First, the document store did nothing when v2 shipped, which is both its strength and its trap: the cost of the change didn't disappear, it was deferred to every reader, and a v2 reader that didn't know about the old shape rendered every old document as <code>undefined</code>, at read time, possibly inside another team's service. Second, the typo went silently into the document store and was rejected immediately by the table. Schema-on-write turns a latent data bug into a loud one, raised at the writer, where the person who caused it can fix it.</p>
+          html: `<p>Two things stand out. First, the document store did nothing when v2 shipped, which is both its strength and its trap. The cost of change didn't disappear. It was put off until read time, and every reader pays it. A v2 reader that didn't know the old shape rendered every old document as <code>undefined</code>. That happened at read time, possibly inside another team's service.</p>
+<p>Second, the document store silently accepted the typo. The table rejected it immediately. Schema-on-write turns a latent data bug into a loud one. It raises the error at the writer, where the person who caused it can fix it.</p>
 <h3>When schema-on-read is the right call</h3>
-<p>Schema-on-read genuinely wins when the items in a collection don't all share one structure, for one of two reasons:</p>
+<p>Schema-on-read genuinely wins when items in a collection don't all share one structure, for one of two reasons:</p>
 <ul>
-<li><strong>Many types of object</strong>, so a table per type is impractical: a catalog where TVs, shirts and books all have different attributes and new categories appear every month.</li>
-<li><strong>Structure decided by someone else</strong>: external systems you don't control, which may change at any time, such as webhook payloads from a payment provider, third-party event feeds or scraped pages.</li>
+<li><strong>Many types of object</strong> make a table per type impractical. A catalog's TVs, shirts and books have different attributes, and new categories appear every month.</li>
+<li><strong>Structure decided by someone else</strong> may change at any time. External systems you don't control include payment-provider webhooks, third-party event feeds and scraped pages.</li>
 </ul>
-<p>Before JSON columns, relational teams faked this with <strong>entity-attribute-value</strong> (EAV) tables of the form <code>(entity_id, attribute, value)</code>. EAV is flexible, but it loses types and constraints, and reading one entity back takes a pivot or one self-join per attribute. A JSON or JSONB column is the modern, indexable version of the same escape hatch (see the interview question on <a href="#/ch2/interview/q-variable-attributes">storing variable product attributes</a>).</p>
+<p>Before JSON columns, relational teams faked this flexibility with <strong>entity-attribute-value</strong> (EAV) tables. Their form was <code>(entity_id, attribute, value)</code>. EAV loses types and constraints. Reading one entity back takes a pivot or one self-join per attribute. A JSON or JSONB column is the modern, indexable version of the same escape hatch. See the interview question on <a href="#/ch2/interview/q-variable-attributes">storing variable product attributes</a>.</p>
 <h3>When a schema is a feature</h3>
-<p>When records are expected to share a structure, which is most of the time, an explicit schema is documentation that can't go stale and a guard that catches errors at the writer instead of in some distant reader. Its price is migrations, and on large tables the safe way to migrate is <strong>expand-contract</strong> (also called parallel change): add the new columns as nullable; deploy code that writes both old and new; backfill old rows in small, throttled batches; switch readers to the new columns; stop writing the old column; and drop it once nothing reads it.</p>
-<p>Be precise about what schema-on-write guarantees: every row has the declared columns and types, not that every reader understands what they mean. Renaming or repurposing a column still breaks old readers, which is why expand-contract keeps the old column until every reader has moved. The same problem appears one layer down, in how data is encoded between services; Chapter 4's Avro writer's and reader's schemas and Protocol Buffers field tags are schema evolution with backward and forward compatibility.</p>`,
+<p>Most records are expected to share a structure. An explicit schema then documents that structure without going stale. It also catches errors at the writer instead of a distant reader.</p>
+<p>The price is migrations. On large tables, the safe approach is <strong>expand-contract</strong>, also called parallel change. Add the new columns as nullable, then deploy code that writes both old and new. Backfill old rows in small, throttled batches, then switch readers to the new columns. Finally, stop writing the old column and drop it once nothing reads it.</p>
+<p>Be precise about what schema-on-write checks. Every row has the declared columns and types. That doesn't mean every reader understands what they mean. Renaming or repurposing a column still breaks old readers. That's why expand-contract keeps the old column until every reader has moved.</p>
+<p>The same problem appears one layer down, in data encoded between services. Chapter 4's Avro writer's and reader's schemas deal with schema evolution. So do Protocol Buffers field tags. Both address backward and forward compatibility.</p>`,
         },
         {
           type: "realworld",
@@ -884,27 +908,28 @@ UPDATE users SET first_name = split_part(name, ' ', 1);  -- slow: rewrites every
               title: "Online migrations without triggers",
               year: "2016",
               tag: "MySQL",
-              html: `<p>GitHub open-sourced gh-ost in 2016: it builds an altered copy of a table in the background, applies ongoing changes by reading the MySQL binary log rather than using triggers, and then cuts over. GitHub's announcement explains why: MySQL's own online <code>ALTER</code> caused replication lag and couldn't be paused or throttled, and the trigger-based tools it had used added load and lock contention on busy tables.</p>`,
+              html: `<p>GitHub open-sourced gh-ost in 2016. It builds an altered copy of a table in the background. It applies ongoing changes by reading the MySQL binary log, not triggers, then cuts over. GitHub's announcement explains why. MySQL's own online <code>ALTER</code> caused replication lag and couldn't be paused or throttled. The trigger-based tools GitHub had used added load and lock contention on busy tables.</p>`,
             },
             {
               org: "Percona Toolkit",
               title: "pt-online-schema-change",
               tag: "MySQL",
-              html: `<p>pt-online-schema-change creates an empty copy of the table with the new structure, keeps it in sync with triggers, copies rows over in chunks, and atomically swaps the tables, so the schema change doesn't block writes.</p>`,
+              html: `<p>pt-online-schema-change creates an empty table copy with the new structure. Triggers keep it in sync. The tool copies rows in chunks, then atomically swaps the tables. The schema change doesn't block writes.</p>`,
             },
             {
               org: "MongoDB",
               title: "Opt-in schema-on-write",
               year: "2015–2017",
               tag: "validation",
-              html: `<p>MongoDB 3.2 (2015) added document validation rules, and 3.6 (2017) added <code>$jsonSchema</code> validators, so a "schemaless" collection can reject documents that don't match a declared JSON Schema.</p>`,
+              html: `<p>MongoDB 3.2 (2015) added document validation rules. Version 3.6 (2017) added <code>$jsonSchema</code> validators. A "schemaless" collection can now reject documents that don't match a declared JSON Schema.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>The gap has narrowed from both sides. PostgreSQL 11 (2018) made <code>ADD COLUMN</code> with a non-volatile <code>DEFAULT</code> a metadata-only change (a volatile default such as <code>clock_timestamp()</code> still rewrites the table), and MySQL 8.0.12 (2018) added <code>ALGORITHM=INSTANT</code> for appending a column, extended to other positions in later 8.0 releases. Document databases moved the other way with optional validators like MongoDB's. Data lakes went through the same cycle: raw files queried schema-on-read gave way to table formats such as Delta Lake and Apache Iceberg, which enforce and evolve a schema. What stays expensive everywhere is rewriting existing data.</p>`,
+          html: `<p>The gap has narrowed from both sides. In 2018, PostgreSQL 11 made <code>ADD COLUMN</code> with a non-volatile <code>DEFAULT</code> metadata-only. A volatile default such as <code>clock_timestamp()</code> still rewrites the table. MySQL 8.0.12 added <code>ALGORITHM=INSTANT</code> for appending a column in 2018. Later 8.0 releases extended it to other positions. Document databases moved the other way with optional validators like MongoDB's.</p>
+<p>Data lakes went through the same cycle. At first, queries applied schema-on-read to raw files. Table formats such as Delta Lake and Apache Iceberg then enforced and evolved a schema. Rewriting existing data stays expensive everywhere.</p>`,
         },
         {
           type: "tradeoffs",
@@ -927,24 +952,27 @@ UPDATE users SET first_name = split_part(name, ' ', 1);  -- slow: rewrites every
         {
           type: "callout",
           tone: "mistake",
-          html: `<p>"It's schemaless, so we don't need to think about the schema." The schema still exists: it's spread across every piece of code that reads the data, undeclared and unversioned, so you can't see it in one place. Teams that treat it as absent rediscover it through production errors. Treat the implicit schema as real instead: write it down, version it, validate writes where you can (a <code>$jsonSchema</code> validator or validation in the application), and plan backfills for old shapes rather than carrying legacy branches forever.</p>`,
+          html: `<p>"It's schemaless, so we don't need to think about the schema." The schema still exists. It's spread across every piece of code that reads the data, undeclared and unversioned. You can't see it in one place. Teams that treat it as absent rediscover it through production errors.</p>
+<p>Treat the implicit schema as real instead. Write it down and version it. Validate writes where you can, using a <code>$jsonSchema</code> validator or application validation. Plan backfills for old shapes instead of carrying legacy branches forever.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Split <code>users.name</code> into first and last names on a 2-billion-row table with zero downtime" is a common practical question, and interviewers want expand-contract, not one <code>ALTER</code> plus one <code>UPDATE</code>. A strong answer: add nullable columns (metadata-only on modern PostgreSQL and MySQL); deploy dual writes; backfill in batches of a few thousand rows walked by primary key, throttled by replica lag; verify with counts and sampling; move readers over behind a flag; stop writing <code>name</code>; drop it later. Then mention the tools (gh-ost or pt-online-schema-change when MySQL must rebuild a table) and the edge cases: names that don't split on a single space, and services you don't own that still read <code>name</code>.</p>`,
+          html: `<p>"Split <code>users.name</code> into first and last names on a 2-billion-row table with zero downtime" is a common practical question. Interviewers want expand-contract, not one <code>ALTER</code> plus one <code>UPDATE</code>. A good answer walks through the steps. Add nullable columns, which is metadata-only on modern PostgreSQL and MySQL. Deploy dual writes.</p>
+<p>Backfill in batches of a few thousand rows, walked by primary key and throttled by replica lag. Verify with counts and sampling. Move readers over behind a flag. Stop writing <code>name</code>, and drop it later.</p>
+<p>Then mention the tools. Use gh-ost or pt-online-schema-change when MySQL must rebuild a table. Cover the edge cases too: names that don't split on a single space, and services you don't own that still read <code>name</code>.</p>`,
         },
         {
           type: "quiz",
           q: "Your MongoDB users collection contains three historical shapes of user document, and a new analytics job crashes on 2% of records. Which statement is most accurate?",
           options: [
             "MongoDB corrupted those documents.",
-            "The schema existed all along, implicitly, in the readers. Under schema-on-read the old shapes are every reader's responsibility: handle them at read time, backfill them, and/or add a validator for new writes.",
+            "The schema existed all along, implicitly, in the readers. Under schema-on-read, the old shapes are every reader's responsibility: handle them at read time, backfill them, and/or add a validator for new writes.",
             "Moving the data into a PostgreSQL JSONB column would fix the old records automatically.",
             "With schema-on-write, the schema change would have been free.",
           ],
           answer: 1,
-          explain: "Nothing is corrupt: the job's assumptions simply don't match shapes that were legitimately written earlier. Option C is tempting, but a JSONB column is schema-on-read too unless you add constraints, and moving the data changes none of its shapes. Option D is wrong because schema-on-write moves the cost to migration time (the backfill); it doesn't remove it.",
+          explain: "Nothing is corrupt. The job's assumptions don't match shapes that were legitimately written earlier. Option C is tempting, but a JSONB column is also schema-on-read unless you add constraints. Moving the data changes none of its shapes. Option D is wrong because schema-on-write moves the cost to migration time, the backfill. It doesn't remove the cost.",
         },
       ],
     },

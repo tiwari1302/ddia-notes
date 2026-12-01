@@ -9,6 +9,12 @@ DDIA.registerDeepDive("ch1", {
       concepts: ["head-of-line-blocking", "coordinated-omission", "littles-law"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>It can take 10 ms to do the work while people wait seconds for a turn. Time the whole wait from the caller's side, and send test requests on schedule even if earlier ones haven't finished.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>You profile a request handler and it takes <strong>10 ms</strong>, every time. Yet users report pages that hang for two or three seconds, and the dashboard, fed by that same handler timer, insists everything is fine. The naive mental model is <em>response time = work done</em>. It ignores that a server can only work on a few requests at once. Every other request waits in line, and one slow request at the front holds up all the fast ones behind it.</p>
 <p>Worse, the usual tools can't see it. A timer inside the handler starts <em>after</em> the wait. A load generator that waits for each reply before sending its next request never lets a queue form, so the benchmark looks great while production suffers.</p>`,
@@ -21,7 +27,7 @@ DDIA.registerDeepDive("ch1", {
           type: "text",
           html: `<h3>Where the time actually goes</h3>
 <p>The previous section split response time into network, queue and service time. At the median the waiting is small, but in the tail <strong>queueing delay</strong> often makes up most of the p99, and it is the part a handler timer never sees.</p>
-<p>The root cause is limited parallelism. A server makes progress on only as many requests as it has cores, worker threads or database connections; the rest wait in a socket backlog, a thread pool's queue or a connection pool. When the request at the front needs 200 ms instead of 10 ms, everything behind it inherits those 200 ms. This is <strong>head-of-line blocking</strong>: the requests behind are cheap to process, but their clients see them as slow. It takes only a handful of slow requests: on a 4-core server, four expensive queries arriving together occupy every core.</p>`,
+<p>The root cause is limited parallelism. A server can only work on as many requests at once as it has cores, worker threads or database connections. The rest wait in a socket backlog, a thread pool's queue or a connection pool. When the request at the front needs 200 ms instead of 10 ms, everything behind it inherits those 200 ms. This is <strong>head-of-line blocking</strong>. The requests behind are cheap to process, but their clients see them as slow. It takes only a handful of slow requests: on a 4-core server, four expensive queries arriving together occupy every core.</p>`,
         },
         {
           type: "diagram",
@@ -56,11 +62,11 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Why busy servers get slow all at once</h3>
-<p>Queues form even without slow requests, because users don't coordinate their clicks and arrivals bunch up. Standard queueing theory (beyond the book, but interviewers reach for it) quantifies this. For the textbook single-server queue, <strong>M/M/1</strong> (Poisson arrivals, exponentially distributed service times):</p>
+<p>Queues form even without slow requests. Users don't coordinate their clicks, so arrivals bunch up. Standard queueing theory (beyond the book, but interviewers reach for it) quantifies this. For the textbook single-server queue, <strong>M/M/1</strong> (Poisson arrivals, exponentially distributed service times):</p>
 <span class="formula">mean response time = service time / (1 − utilization)</span>
-<p>That is 2× the service time at 50% busy, 5× at 80%, 10× at 90% and 20× at 95%: a 10 ms request averages 200 ms on a 95%-busy server without any code getting slower. There is <strong>no magic threshold</strong> (the folklore "stay under 70%" is just one point on a smooth hockey stick), and <strong>variability makes it worse</strong>: the average wait grows with the variance of service times, so a few very slow requests lengthen the queue for everyone.</p>
+<p>At 50% busy, mean response time is 2× the service time. At 80% it is 5×, at 90% it is 10×, and at 95% it is 20×. So a 10 ms request averages 200 ms on a 95%-busy server, without any code getting slower. There is <strong>no magic threshold</strong>; the folklore "stay under 70%" is just one point on a smooth hockey stick. And <strong>variability makes it worse</strong>: the average wait grows with the variance of service times, so a few very slow requests lengthen the queue for everyone.</p>
 <h3>Little's Law: latency becomes capacity</h3>
-<p><strong>Little's Law</strong>, <span class="mono">L = λ × W</span>, says the average number of requests in a system equals the arrival rate times the average time each spends inside. It holds for any stable system, whatever the distributions. At 20,000 requests/s and 40 ms, that is <strong>800 requests in flight</strong>, so you need about 800 threads, connections or async slots plus burst headroom. It also explains cascading failure: if a dependency slows from 40 ms to 400 ms at the same traffic, occupied threads grow tenfold, the pool runs dry and the slowness spreads upstream.</p>
+<p><strong>Little's Law</strong>, <span class="mono">L = λ × W</span>, says the average number of requests in a system equals the arrival rate times the average time each spends inside. It holds for any stable system, whatever the distributions. At 20,000 requests/s and 40 ms, that is <strong>800 requests in flight</strong>, so you need about 800 threads, connections or async slots plus burst headroom. It also explains cascading failure. If a dependency slows from 40 ms to 400 ms at the same traffic, occupied threads grow tenfold, the pool runs dry and the slowness spreads upstream.</p>
 <p>The rare stalls that start queues come from garbage-collection pauses (Chapter 8), background compaction in storage engines (Chapter 3), noisy neighbors on shared hardware, and slow downstream dependencies holding threads.</p>`,
         },
         {
@@ -71,15 +77,16 @@ DDIA.registerDeepDive("ch1", {
           type: "viz",
           id: "ch1/queueing",
           title: "Queueing and the lying benchmark",
-          caption: "Try the <em>Busy server</em> preset, then <em>Server-side timer</em>, then <em>Benchmark lies</em>. Notice that client p99 explodes as utilization nears 100% while the server-side p99 stays near 12 ms, and that the closed-loop benchmark records just one slow sample during the 1-second freeze; the correction toggle recovers most of what it missed.",
+          caption: "Try the <em>Busy server</em> preset, then <em>Server-side timer</em>, then <em>Benchmark lies</em>. Notice that client p99 explodes as utilization nears 100% while the server-side p99 stays near 12 ms. The closed-loop benchmark records just one slow sample during the 1-second freeze; the correction toggle recovers most of what it missed.",
         },
         {
           type: "text",
           html: `<h3>Measure where the client is</h3>
-<p>The scatter makes the first lesson plain: server-side timer and client disagree by an order of magnitude, and the client is right. A timer that starts with the handler sees only service time, never the accept queue, the thread pool or the GC pause before it. Measure response time on the <strong>client side</strong> (or at the load balancer), and treat handler timings as a diagnostic.</p>
+<p>In the plot, the server and client timings differ by an order of magnitude. The client shows how long users really wait. By the time the handler starts its timer, it has missed any wait in the accept queue or thread pool and any earlier GC pause. Measure response time on the <strong>client side</strong> or at the load balancer. Use the handler's timing to find out how long the work itself took.</p>
 <h3>Load tests that don't lie</h3>
-<p>Many load tools run a fixed set of virtual users that each send a request, wait for the reply, then send the next. This <strong>closed-loop</strong> design cooperates with the server: when it stalls, the client stops sending, so the queue real users would build never forms, and a one-second stall shows up as one slow sample instead of one for every request that real users would have sent during it. Real users are <strong>open-loop</strong>: they keep arriving regardless. A load generator must likewise send on schedule, independent of responses, and time each request from its <em>intended</em> send time. Gil Tene named the closed-loop error <strong>coordinated omission</strong>; the book describes the effect without the name.</p>
-<p>Old closed-loop results can be partly repaired: HdrHistogram's expected-interval correction records, for a response r and expected interval I, the extra samples r − I, r − 2I, … down to I that a constant-rate client would have collected while it sat waiting. It approximates an open-loop test; it isn't one.</p>
+<p>Many load tools run a fixed set of virtual users. Each sends a request, waits for the reply, then sends the next. This <strong>closed-loop</strong> design cooperates with the server: when the server stalls, the client stops sending, so the queue real users would build never forms. A one-second stall shows up as one slow sample, instead of one for every request that real users would have sent during it.</p>
+<p>Real users are <strong>open-loop</strong>: they keep arriving regardless. So a load generator must send on schedule, independent of responses, and time each request from its <em>intended</em> send time. Gil Tene named this closed-loop error <strong>coordinated omission</strong>; the book describes the effect without the name.</p>
+<p>Old closed-loop results can be partly repaired. HdrHistogram's expected-interval correction works like this. Say a response took r, and the expected interval between requests is I. While the client sat waiting, a constant-rate client would have collected the extra samples r − I, r − 2I, … down to I. The correction records those. It approximates an open-loop test; it isn't one.</p>
 <h3>Living with queues</h3>
 <ul>
 <li><strong>Keep headroom</strong>; don't plan to run at 95% busy.</li>
@@ -101,14 +108,14 @@ DDIA.registerDeepDive("ch1", {
               org: "Gil Tene / wrk2",
               title: "Coordinated omission, named and fixed",
               tag: "measurement",
-              html: `Tene's talk <em>How NOT to Measure Latency</em> popularized the term coordinated omission and showed how closed-loop benchmarks hide stalls. His tool wrk2, a constant-throughput variant of the wrk HTTP benchmark, schedules requests at a fixed rate, measures latency from each request's intended send time, and records results in HdrHistogram.`,
+              html: `Tene's talk <em>How NOT to Measure Latency</em> popularized the term coordinated omission and showed how closed-loop benchmarks hide stalls. His tool wrk2 is a constant-throughput variant of the wrk HTTP benchmark. It schedules requests at a fixed rate, measures latency from each request's intended send time, and records results in HdrHistogram.`,
             },
             {
               org: "Discord",
               title: "Periodic GC, periodic spikes",
               year: "2020",
               tag: "GC pauses",
-              html: `Periodic GC pauses turn directly into periodic tail-latency spikes. Discord's Go-to-Rust rewrite of a service that stalled every two minutes is the well-known case, and low-pause collectors such as Java's ZGC attack the same problem (<a href="#/ch8/learn/process-pauses">Chapter 8</a>).`,
+              html: `Periodic GC pauses turn directly into periodic tail-latency spikes. The well-known case is Discord's Go-to-Rust rewrite of a service that stalled every two minutes. Low-pause collectors such as Java's ZGC attack the same problem (<a href="#/ch8/learn/process-pauses">Chapter 8</a>).`,
             },
           ],
         },
@@ -116,12 +123,14 @@ DDIA.registerDeepDive("ch1", {
           type: "callout",
           tone: "modern",
           title: "Head-of-line blocking shaped the web's protocols",
-          html: `<p>HTTP/1.1 returns responses on a connection in request order, so one slow response delays the rest; browsers worked around this by opening several connections per host. <strong>HTTP/2</strong> (RFC 7540, 2015) multiplexes many streams over one TCP connection, removing the HTTP-level blocking. But TCP delivers bytes strictly in order, so a single lost packet still stalls every stream behind it. <strong>HTTP/3</strong> (RFC 9114, 2022) runs over QUIC (RFC 9000, 2021), which delivers each stream independently, so a lost packet delays only the stream it belongs to.</p>`,
+          html: `<p>HTTP/1.1 returns responses on a connection in request order, so one slow response delays the rest. Browsers worked around this by opening several connections per host.</p>
+<p><strong>HTTP/2</strong> (RFC 7540, 2015) lets multiple streams share one TCP connection. That removes blocking at the HTTP level. But TCP delivers bytes strictly in order, so a lost packet still stalls every stream behind it.</p>
+<p><strong>HTTP/3</strong> (RFC 9114, 2022) runs over QUIC (RFC 9000, 2021). QUIC delivers streams independently, so a lost packet delays only the stream it belongs to.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Latency questions tend to become queueing questions. A strong answer uses <strong>Little's Law</strong> for quick sizing ("20k req/s at 40 ms is about 800 in flight, so size pools for that plus burst headroom"), explains that p99 is dominated by waiting, so you watch <strong>utilization and queue depth</strong> as well as per-request CPU time, measures on the client, and load-tests open-loop at a target rate. For protection it reaches for bounded queues, load shedding and bulkheads rather than ever-larger buffers. Naming coordinated omission, and explaining why it hides tails, is a strong senior signal.</p>`,
+          html: `<p>Latency questions tend to become queueing questions. A good answer goes like this. Use <strong>Little's Law</strong> for quick sizing: "20k req/s at 40 ms is about 800 in flight. Size pools for that plus burst headroom." Explain that p99 is dominated by waiting, so you watch <strong>utilization and queue depth</strong> as well as per-request CPU time. Measure on the client, and load-test open-loop at a target rate. For protection, reach for bounded queues, load shedding and bulkheads rather than ever-larger buffers. Naming coordinated omission, and explaining why it hides tails, is a strong senior signal.</p>`,
         },
         {
           type: "quiz",
@@ -133,7 +142,7 @@ DDIA.registerDeepDive("ch1", {
             "The handler is CPU-bound, so its timer runs slowly",
           ],
           answer: 1,
-          explain: "The handler's timer measures only service time. Waiting for a worker, behind a slow request, during a GC pause or simply at high utilization is part of the response time but happens before the timer starts, which is why response time should be measured on the client. Clock skew (A) is tempting but irrelevant: each side measures a duration on its own clock, so an offset between clocks cancels out. A percentile bug (C) wouldn't produce a consistent 60× gap, and a wall-clock timer doesn't slow down when the CPU is busy (D).",
+          explain: "The handler's timer measures only service time. A busy server can queue requests before that timer starts. Requests can wait for a worker, sit behind a slow request or get held up by a GC pause. Measure response time on the client to include those waits. Clock skew, option A, doesn't matter because each side measures a duration on its own clock. A percentile bug in C wouldn't explain a consistent 60× gap, and CPU load in D doesn't slow a wall-clock timer.",
         },
       ],
     },
@@ -145,8 +154,14 @@ DDIA.registerDeepDive("ch1", {
       concepts: ["tail-latency-amplification", "hedged-requests"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>If a page needs 100 answers and each is slow 1% of the time for unrelated reasons, about 63% of pages wait for a slow answer. Ask for fewer answers, or send a backup request when one takes too long.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Modern pages are assembled from many backend calls. A search query goes to every shard of the index; a product page asks dozens of services for price, stock, reviews and recommendations. If each backend is fast 99% of the time, that feels safe. But the user waits for the <em>slowest</em> call, so a backend's rare slowness is multiplied by the fan-out: with 100 parallel calls, about <strong>63% of page loads</strong> hit at least one slow call.</p>
+          html: `<p>Modern pages are assembled from many backend calls. A search query goes to every shard of the index; a product page asks dozens of services for price, stock, reviews and recommendations. If each backend is fast 99% of the time, that feels safe. But the user waits for the <em>slowest</em> call, so a backend's rare slowness is multiplied by the fan-out. With 100 parallel calls, about <strong>63% of page loads</strong> hit at least one slow call.</p>
 <p>Making the average call faster barely helps. Shave 2 ms off every backend's median and the slow page loads are just as slow as before, because each is held hostage by whichever call landed in the tail.</p>`,
         },
         {
@@ -193,15 +208,15 @@ DDIA.registerDeepDive("ch1", {
 <line x1="344" y1="20" x2="344" y2="224" style="stroke: var(--viz-bad); stroke-dasharray: 4 4"/>
 <text x="392" y="243" font-size="12" font-weight="700" text-anchor="end" style="fill: var(--viz-bad)">user waits for the slowest: 900 ms</text>
 </svg>`,
-          caption: "Five calls run in parallel. Four finish within 20 ms, one takes 900 ms, and the page can't render until the last one returns: end-user latency is the maximum of the parallel calls, not their average.",
+          caption: "Five calls run in parallel. Four finish within 20 ms, one takes 900 ms, and the page can't render until the last one returns. End-user latency is the maximum of the parallel calls, not their average.",
         },
         {
           type: "text",
           html: `<h3>The arithmetic of fan-out</h3>
-<p>The section on describing performance argued for percentiles over averages. They matter most where one user action triggers many backend calls. Issuing the calls in parallel shortens the typical case, but the user's request can only complete once its last call is back, so one straggler is enough to make the whole page slow.</p>
+<p>The section on describing performance argued for percentiles over averages. They matter most where one user action triggers many backend calls. Issuing the calls in parallel shortens the typical case. But the user's request can only complete once its last call is back, so one straggler is enough to make the whole page slow.</p>
 <p>If each call is independently slow with probability <em>p</em> and the page makes <em>n</em> calls, the page is fast only when every call is fast:</p>
 <span class="formula">P(page slow) = 1 − (1 − p)<sup>n</sup></span>
-<p>With p = 1% (by definition, the backend's p99 tail) and n = 100, that is 1 − 0.99<sup>100</sup> ≈ <strong>63%</strong>. At n = 69 it is about 50%: <em>the backend's p99 has become the page's median</em>. This is <strong>tail latency amplification</strong>; the book cites Jeff Dean and Luiz André Barroso's 2013 paper "The Tail at Scale" for it. Sequential calls are no better, because their latencies add up and every hop is another chance to land in the tail.</p>
+<p>With p = 1% (by definition, the backend's p99 tail) and n = 100, that is 1 − 0.99<sup>100</sup> ≈ <strong>63%</strong>. At n = 69 it is about 50%: <em>the backend's p99 has become the page's median</em>. This is <strong>tail latency amplification</strong>. The book cites Jeff Dean and Luiz André Barroso's 2013 paper "The Tail at Scale" for it. Sequential calls are no better: their latencies add up, and every hop is another chance to land in the tail.</p>
 <p>Below, the page on the left fans out to a grid of backend calls, and the curve shows the probability of a slow page as fan-out grows. Each sample marks which calls were slow.</p>`,
         },
         {
@@ -213,8 +228,8 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>What it means for latency targets</h3>
-<p>Turn the formula around and it tells you how good each backend has to be. For a page making 50 parallel calls to be fast 99% of the time, each call must be fast with probability 0.99<sup>1/50</sup> ≈ <strong>99.98%</strong>. Per-backend targets therefore sit far deeper in the tail than the page target, which is why large services track p99.9 and beyond for internal calls even when no single user would notice one slow request in a thousand. Amazon's Dynamo paper notes that rendering one page can involve requests to over 150 services, which helps explain why its internal SLAs are written at p99.9.</p>
-<p>There are two levers. The first is to <strong>reduce fan-out</strong>: batch lookups into one call, cache or precompute results (the precomputed Twitter timelines from the section on describing load are exactly this), or take services off the critical path. The second is to make the system <strong>tail-tolerant</strong>: accept that some calls will be slow and route around them. The techniques below come from "The Tail at Scale", not from the book's own text.</p>`,
+<p>Turn the formula around and it tells you how good each backend has to be. Suppose a page makes 50 parallel calls and must be fast 99% of the time. Then each call must be fast with probability 0.99<sup>1/50</sup> ≈ <strong>99.98%</strong>. Per-backend targets therefore sit far deeper in the tail than the page target. That is why large services track p99.9 and beyond for internal calls, even when no single user would notice one slow request in a thousand. Amazon's Dynamo paper notes that rendering one page can involve requests to over 150 services, which helps explain why its internal SLAs are written at p99.9.</p>
+<p>There are two levers. One is to <strong>reduce fan-out</strong>: batch lookups into one call, cache or precompute results, or take services off the critical path. The precomputed Twitter timelines from the section on describing load are exactly this. The other is to make the system <strong>tail-tolerant</strong>: accept that some calls will be slow, and route around them. The techniques below come from "The Tail at Scale", not from the book's own text.</p>`,
         },
         {
           type: "steps",
@@ -229,8 +244,10 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>Because the hedge delay sits just above normal latency, only calls that are already in trouble get a backup, and a rescued call costs roughly the delay plus one normal reply, far below the slow tail. With a p95 delay, at most about 5% of calls are duplicated. The p² result in the viz needs one strong assumption: the backup's slowness must be <strong>independent</strong> of the primary's. That holds for a GC pause or a busy disk on one machine, and fails when the cause is shared: if every replica is overloaded or a bad deploy slowed them all, the backup is just as slow and the extra requests deepen the overload. Hedge only idempotent requests, such as reads, and cap the hedge rate.</p>
-<p>The same paper describes related techniques. <strong>Tied requests</strong> enqueue a request on two servers that know about each other; whichever starts executing first tells the other to cancel, which targets queueing delay with little duplicated work. Search-style systems can return <strong>good-enough results</strong> once most shards have answered. <strong>Micro-partitioning</strong> (many more partitions than machines) and <strong>selective replication</strong> of hot items let load move in small pieces. <strong>Latency-induced probation</strong> temporarily stops sending traffic to a consistently slow machine while probing it with a trickle of requests.</p>
+          html: `<p>The hedge delay sits just above normal latency, so only calls that are already in trouble get a backup. A rescued call costs roughly the delay plus one normal reply, far below the slow tail. With a p95 delay, at most about 5% of calls are duplicated.</p>
+<p>The p² result in the viz needs one strong assumption: the backup's slowness must be <strong>independent</strong> of the primary's. That holds for a GC pause or a busy disk on one machine. It fails when the cause is shared. If every replica is overloaded, or a bad deploy slowed them all, the backup is just as slow, and the extra requests deepen the overload.</p>
+<p>Hedge only idempotent requests, such as reads, and cap the hedge rate.</p>
+<p>The same paper describes related techniques. <strong>Tied requests</strong> enqueue a request on two servers that know about each other; whichever starts executing first tells the other to cancel. That targets queueing delay with little duplicated work. Search-style systems can return <strong>good-enough results</strong> once most shards have answered. <strong>Micro-partitioning</strong> (many more partitions than machines) and <strong>selective replication</strong> of hot items let load move in small pieces. <strong>Latency-induced probation</strong> temporarily stops sending traffic to a consistently slow machine, while still probing it with a trickle of requests.</p>
 <p>Batch processing has the same shape: a job finishes only when its slowest task, the <strong>straggler</strong>, finishes. MapReduce's answer, launching backup copies of the last few running tasks, is hedging by another name (Chapter 10).</p>`,
         },
         {
@@ -240,19 +257,19 @@ DDIA.registerDeepDive("ch1", {
               org: "Google",
               year: "2013",
               title: "The Tail at Scale",
-              html: `Dean and Barroso's example: if a server is slow (one second or more) for 1 in 100 requests, a user request that needs answers from 100 such servers is slow 63% of the time. In a BigTable benchmark reading 1,000 keys spread over 100 servers, hedging after 10 ms cut the 99.9th-percentile latency from 1,800 ms to 74 ms while sending just 2% more requests.`,
+              html: `Dean and Barroso's example: a server takes one second or more for 1 request in 100. A user request that needs answers from 100 such servers is then slow 63% of the time. A BigTable benchmark read 1,000 keys spread over 100 servers. With a 10 ms hedge delay, the 99.9th percentile fell from 1,800 ms to 74 ms. The benchmark sent just 2% more requests.`,
             },
             {
               org: "Apache Cassandra",
               title: "Hedged reads inside the database",
               tag: "speculative retry",
-              html: `Each table has a <code>speculative_retry</code> setting (default <code>99p</code>): if the replica being read hasn't responded within the table's 99th-percentile read latency, the coordinator sends a redundant read to another replica. Hedging built into a database.`,
+              html: `Each table has a <code>speculative_retry</code> setting (default <code>99p</code>). If the replica being read hasn't responded within the table's 99th-percentile read latency, the coordinator sends a redundant read to another replica. That's hedging built into a database.`,
             },
             {
               org: "gRPC and Envoy",
               title: "Hedging as configuration",
               tag: "infrastructure",
-              html: `gRPC's service config can declare a hedging policy (send several copies of an RPC spaced by a delay, keep the first successful response), and the Envoy proxy can hedge on per-try timeouts. Hedging is available as infrastructure rather than hand-written client code.`,
+              html: `gRPC's service config can declare a hedging policy: send several copies of an RPC spaced by a delay, and keep the first successful response. The Envoy proxy can hedge on per-try timeouts. So hedging is available as infrastructure rather than hand-written client code.`,
             },
           ],
         },
@@ -278,14 +295,14 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A classic follow-up to "design a search page / feed / product page" is: <em>each backend has a p99 of 100 ms; what is the page's p99?</em> A strong answer computes it (1 − 0.99<sup>n</sup>), notes that with large n the backends' tail sets the page's <em>typical</em> latency, derives the tighter per-backend target (0.99<sup>1/n</sup>), and offers both levers: cut fan-out, and tolerate the tail with hedged requests after the p95. Then it adds the caveats unprompted: hedging needs idempotent requests and independent slowness, and it should be rate-limited so it can't amplify an overload.</p>`,
+          html: `<p>A classic follow-up to "design a search page / feed / product page" is: <em>each backend has a p99 of 100 ms; what is the page's p99?</em> A good answer goes like this. Compute it: 1 − 0.99<sup>n</sup>. Note that with large n, the backends' tail sets the page's <em>typical</em> latency. Derive the tighter per-backend target, 0.99<sup>1/n</sup>. Then offer both levers: cut fan-out, and tolerate the tail with hedged requests after the p95. Add the caveats unprompted: hedging needs idempotent requests and independent slowness, and it should be rate-limited so it can't amplify an overload.</p>`,
         },
         {
           type: "quiz",
           q: "Each backend call is slow 1% of the time, independently. A page makes 69 backend calls in parallel and waits for all of them. Roughly what fraction of page loads are slow?",
           options: ["About 1%", "About 0.7%", "About 50%", "About 69%"],
           answer: 2,
-          explain: "The page is fast only if all 69 calls are fast: 0.99^69 ≈ 0.50, so about half of all page loads are slow, and the backend's p99 has become the page's median. 69% (D) comes from adding 69 × 1%, which double-counts pages with several slow calls; 1% (A) assumes the page simply inherits the backend's tail and ignores the fan-out; 0.7% (B) has the effect backwards, since parallelism can't make the page less likely to be slow than a single call.",
+          explain: "The page is fast only if all 69 calls are fast: 0.99^69 ≈ 0.50, so about half of page loads are slow. The backend's p99 has become the page's median. Multiplying 69 × 1% gives option D's 69%, but double-counts pages with several slow calls. Option A's 1% ignores the fan-out. Option B's 0.7% goes in the wrong direction: the page can't be less likely to be slow than any call it waits for.",
         },
       ],
     },
@@ -297,9 +314,15 @@ DDIA.registerDeepDive("ch1", {
       concepts: ["scaling-up-vs-scaling-out", "shared-nothing", "elasticity"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>A system that works today may struggle when it has ten times as much work. Buy a bigger machine while that's cheap, spread work across machines when you must, and add or remove machines as demand changes.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Load grows tenfold and the architecture that coped yesterday starts to crack: the single database server pins its CPU, a queue backs up, the nightly job no longer fits in the night. Both reflexes are expensive. Buying ever-bigger machines gets pricier faster than it gets faster, and eventually there is no bigger machine to buy. Distributing everything from day one drags in partitioning, replication and consistency problems you may never have needed.</p>
-<p>Capacity planning has the same trap in time: a fleet sized for the daily peak sits mostly idle at 4 a.m., while one sized for the average falls over at the first spike. And there is no off-the-shelf "scalable architecture" to copy, only designs that fit particular load parameters.</p>`,
+          html: `<p>When load grows tenfold, yesterday's design starts to crack. The only database server runs out of CPU, a queue backs up and the nightly job no longer fits in the night. A bigger machine costs more for each bit of speed it buys. Eventually there's no bigger machine to buy. But spread the work across machines from day one and you take on partitioning, replication and consistency problems you may never need to solve.</p>
+<p>Capacity planning has the same trap in time. A fleet sized for the daily peak sits mostly idle at 4 a.m.; one sized for the average falls over at the first spike. And there is no off-the-shelf "scalable architecture" to copy, only designs that fit particular load parameters.</p>`,
         },
         {
           type: "idea",
@@ -308,8 +331,8 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Every order of magnitude is a new problem</h3>
-<p>With a load parameter and a percentile target in hand, the question becomes how to keep performance good as the parameter grows. A design that works well at one level of load rarely survives ten times that load, so on a fast-growing service expect to rethink the architecture at roughly every order-of-magnitude increase, sometimes sooner. The bottleneck keeps moving: first web-tier CPU, then database writes, then the size of one table, then cross-datacenter bandwidth.</p>
-<p>There are two basic moves. <strong>Scaling up</strong> (vertical scaling) means moving to a more powerful machine. <strong>Scaling out</strong> (horizontal scaling) means spreading the load across many smaller machines, which is also called a <strong>shared-nothing</strong> architecture: each node has its own CPU, memory and disks, and nodes coordinate only by sending messages over the network.</p>`,
+<p>With a load parameter and a percentile target in hand, the question becomes how to keep performance good as the parameter grows. A design that works well at one level of load rarely survives ten times that load. On a fast-growing service, expect to rethink the architecture at roughly every order-of-magnitude increase, sometimes sooner. The bottleneck keeps moving: first web-tier CPU, then database writes, then the size of one table, then cross-datacenter bandwidth.</p>
+<p>There are two basic moves. <strong>Scaling up</strong> (vertical scaling) means moving to a more powerful machine. <strong>Scaling out</strong> (horizontal scaling) means spreading the load across many smaller machines. That is also called a <strong>shared-nothing</strong> architecture: each node has its own CPU, memory and disks, and nodes coordinate only by sending messages over the network.</p>`,
         },
         {
           type: "diagram",
@@ -374,8 +397,11 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Stateless is easy, state is hard</h3>
-<p>A <strong>stateless</strong> web or API tier can be cloned behind a load balancer: any instance can serve any request, so adding instances adds capacity almost for free. A <strong>stateful</strong> data system is different. Once data lives on several nodes you must decide which node owns what (partitioning, Chapter 6), keep copies in sync (replication, Chapter 5), and stay correct when the network misbehaves (Chapters 8 and 9). That is why, at the time of the book (2017), the conventional advice was to scale the database up on one node for as long as possible, and distribute it only when the price of a bigger machine or the need for high availability left no choice. The book also predicted that, as distributed tools and abstractions improved, distributed data systems might become the default even for modest workloads.</p>
-<p>Scaling up has a blind spot: it does nothing for fault tolerance. However large, one machine is one failure domain, so even a scaled-up database normally runs with at least one replica, and <strong>availability drives scale-out as often as load does</strong>. Part II of the book starts from three architectures: <em>shared-memory</em> (one big machine), <em>shared-disk</em> (several machines sharing one storage array) and <em>shared-nothing</em> (independent nodes on a network), and focuses on the last.</p>`,
+<p>In a <strong>stateless</strong> web or API tier, any instance behind the load balancer can serve any request. Add more instances and you get more capacity almost for free.</p>
+<p>In a <strong>stateful</strong> data system, spreading data across nodes brings new work. Decide which node owns what: that's partitioning, covered in Chapter 6. Keep the copies in sync: that's replication, covered in Chapter 5. The system also has to stay correct when the network misbehaves, as Chapters 8 and 9 explain.</p>
+<p>That's why the usual advice in 2017, when the book came out, was to scale up the database on one node as long as possible. Distribute it only when a bigger machine costs too much or you need higher availability. The book also made a prediction: as distributed tools and abstractions improve, distributed data systems might become the default even for modest workloads.</p>
+<p>Scaling up does nothing for fault tolerance. However large it is, one machine is one failure domain. Even a scaled-up database normally runs with at least one replica. In other words, <strong>availability drives scale-out as often as load does</strong>.</p>
+<p>Part II starts with three architectures. <em>Shared-memory</em> is one big machine, and <em>shared-disk</em> uses several machines with one storage array. The book focuses on <em>shared-nothing</em>: independent nodes on a network.</p>`,
         },
         {
           type: "diagram",
@@ -418,20 +444,21 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>There is no magic scaling sauce</h3>
-<p>Systems that run at large scale end up shaped by their particular workload. What makes one hard is read volume, another write volume, a third sheer data size; others struggle with data complexity, strict response-time targets or awkward access patterns, and usually it is several at once. The diagram makes the point: 100,000 requests/s of 1 kB and three 2 GB uploads per minute both come to about 100 MB/s, yet one needs cheap handling of huge numbers of tiny concurrent requests and the other needs resumable multi-gigabyte transfers. A design for one is useless for the other.</p>
-<p>A scalable architecture is therefore built on <strong>assumptions</strong> about which operations will be common and which rare, which is exactly what load parameters capture. Bet wrong and the scaling work buys nothing, or worse, makes the system harder to adapt: you paid complexity for load that never came and still can't handle the load that did. In an early-stage startup or unproven product, iterating quickly on features usually matters more than scaling for a hypothetical future. The consolation is that bespoke architectures are assembled from general-purpose building blocks (replication, partitioning, caches, logs, batch and stream processing) in familiar patterns, and those are what the rest of the book teaches.</p>
-<p>Capacity also has a time dimension. The sandbox below runs a synthetic 24-hour day of demand, measured in servers' worth of load, against either a fixed fleet or an auto-scaler, and shows what fails and what you pay for.</p>`,
+<p>Systems that run at large scale end up shaped by their particular workload. One is hard because of read volume, another because of write volume, a third because of sheer data size. Others struggle with data complexity, strict response-time targets or awkward access patterns. Usually it is several at once. The diagram makes the point: 100,000 requests/s of 1 kB and three 2 GB uploads per minute both come to about 100 MB/s. Yet one needs cheap handling of huge numbers of tiny concurrent requests, and the other needs resumable multi-gigabyte transfers. A design for one is useless for the other.</p>
+<p>A design that can grow starts with <strong>assumptions</strong> about what the system will do often and what it'll rarely do. That's what load parameters describe. Guess wrong and your scaling work may go to waste. Worse, you may add parts for load that never comes and make it harder to handle the load that does.</p>
+<p>If your startup or product is still unproven, changing features quickly usually matters more than scaling for a future that may not come. You can build a design that fits your workload from familiar parts: replication, partitioning, caches, logs, batch and stream processing. The rest of the book shows how those parts fit together.</p>
+<p>Capacity also has a time dimension. The sandbox below runs a synthetic 24-hour day of demand against either a fixed fleet or an auto-scaler. Demand is measured in servers' worth of load. It shows what fails and what you pay for.</p>`,
         },
         {
           type: "viz",
           id: "ch1/elastic-scaling",
           title: "Fixed fleet vs auto-scaling",
-          caption: "Try <em>Flash sale</em> with the manual fleet, then switch to <em>Elastic</em>, then turn on <em>Pre-scale for the 12:00 sale</em>. Notice that the fixed fleet pays for the peak all day yet still fails during the sale, auto-scaling saves server-hours but lags the jump by its scale-up delay, and only planning ahead handles a known spike cleanly. (Synthetic model; units are servers of load.)",
+          caption: "Try <em>Flash sale</em> with the manual fleet, then switch to <em>Elastic</em>, then turn on <em>Pre-scale for the 12:00 sale</em>. Notice that the fixed fleet pays for the peak all day yet still fails during the sale. Auto-scaling saves server-hours but lags the jump by its scale-up delay. Only planning ahead handles a known spike cleanly. (Synthetic model; units are servers of load.)",
         },
         {
           type: "text",
           html: `<h3>Elastic or manual?</h3>
-<p>With <strong>elastic</strong> scaling, the system watches its own load and provisions or releases machines without anyone asking. With manual scaling, a person reviews capacity and decides when to add machines. As the sandbox shows, elasticity shines when load is unpredictable but changes gradually: it follows the daily curve or steady viral growth and stops you paying for peak capacity at 4 a.m. It struggles with sudden jumps, because reacting takes time (detect the load, boot instances, warm caches), and a known event is better handled by scheduling capacity in advance than by reacting to it.</p>
+<p>With <strong>elastic</strong> scaling, the system watches its own load and provisions or releases machines without anyone asking. With manual scaling, a person reviews capacity and decides when to add machines. As the sandbox shows, elasticity shines when load is unpredictable but changes gradually. It follows the daily curve or steady viral growth, and it stops you paying for peak capacity at 4 a.m. It struggles with sudden jumps, because reacting takes time: detect the load, boot instances, warm caches. A known event is better handled by scheduling capacity in advance than by reacting to it.</p>
 <p>Manual scaling is less clever but more predictable: nothing moves unless someone moves it. That matters most for stateful systems, where adding a node means moving data, and automatic rebalancing in the middle of an overload can make things worse (Chapter 6). Many teams auto-scale the stateless tiers and scale databases deliberately.</p>`,
         },
         {
@@ -442,27 +469,27 @@ DDIA.registerDeepDive("ch1", {
               title: "Two million connections on one server",
               year: "2012",
               tag: "scale up first",
-              html: `In a January 2012 blog post ("1 million is so 2011"), WhatsApp reported more than 2 million concurrent TCP connections on a single FreeBSD server running its Erlang stack: squeezing a great deal out of each machine before adding more.`,
+              html: `WhatsApp reported more than 2 million concurrent TCP connections on a single FreeBSD server running its Erlang stack. The January 2012 post "1 million is so 2011" showed how much WhatsApp got out of one machine before adding more.`,
             },
             {
               org: "Stack Overflow",
               title: "A small fleet of big machines",
               year: "2016",
               tag: "scale up first",
-              html: `Nick Craver's 2016 architecture write-up described Stack Overflow serving on the order of 200 million HTTP requests a day from a small fleet of physical servers: about nine web servers and a handful of SQL Server machines. A deliberate scale-up strategy.`,
+              html: `Nick Craver's 2016 architecture write-up described Stack Overflow serving on the order of 200 million HTTP requests a day. The fleet of physical servers was small: about nine web servers and a handful of SQL Server machines. A deliberate scale-up strategy.`,
             },
             {
               org: "Discord",
               title: "Storage redesigned as volume grew",
               year: "2017 → 2023",
               tag: "rethink at 10x",
-              html: `Discord moved message storage from MongoDB to Cassandra ("How Discord Stores Billions of Messages", 2017), then to ScyllaDB ("How Discord Stores Trillions of Messages", 2023), reporting the cluster shrinking from 177 Cassandra nodes to 72 ScyllaDB nodes. The storage design was rethought as volume grew by orders of magnitude.`,
+              html: `Discord moved message storage from MongoDB to Cassandra ("How Discord Stores Billions of Messages", 2017), then from Cassandra to ScyllaDB ("How Discord Stores Trillions of Messages", 2023). Discord reported that the cluster shrank from 177 Cassandra nodes to 72 ScyllaDB nodes. The team rethought the storage design as volume grew by orders of magnitude.`,
             },
             {
               org: "Google",
               title: "Design for 10x, rewrite before 100x",
               tag: "design advice",
-              html: `Jeff Dean's design talks from around 2009 advised designing for roughly ten times growth, while expecting that a design right for X will rarely be right for 100 times X, so plan to rethink or rewrite well before then.`,
+              html: `Jeff Dean's design talks from around 2009 advised designing for roughly ten times growth. A design right for X will rarely be right for 100 times X, so plan to rethink or rewrite well before then.`,
             },
           ],
         },
@@ -488,12 +515,13 @@ DDIA.registerDeepDive("ch1", {
           type: "callout",
           tone: "modern",
           title: "Distributed by default, partly",
-          html: `<p>The book's prediction has partly come true, mostly through managed services. Serverless and on-demand capacity (AWS Lambda in 2014, DynamoDB on-demand capacity in 2018, Aurora Serverless) let you pay per request without sizing a fleet. Distributed SQL databases (Google Spanner, CockroachDB, YugabyteDB, and Amazon Aurora DSQL, announced in 2024) offer SQL and transactions over shared-nothing storage and hide much of the partitioning and replication. At the same time single machines kept growing, to hundreds of cores and terabytes of RAM, so scaling up stays viable for far longer than it used to. Both paths got easier; the trade-offs underneath didn't go away.</p>`,
+          html: `<p>The book's prediction has partly come true, mostly through managed services. Serverless and on-demand capacity (AWS Lambda in 2014, DynamoDB on-demand capacity in 2018, Aurora Serverless) let you pay per request without sizing a fleet. Distributed SQL databases (Google Spanner, CockroachDB, YugabyteDB, and Amazon Aurora DSQL, announced in 2024) offer SQL and transactions over shared-nothing storage, and hide much of the partitioning and replication. At the same time single machines kept growing, to hundreds of cores and terabytes of RAM, so scaling up stays viable for far longer than it used to. Both paths got easier; the trade-offs underneath didn't go away.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Interviewers want to see you scale <em>in response to a named bottleneck</em>, not by reflex. A strong answer starts with the simplest design that meets today's load with headroom (often stateless app servers behind a load balancer and one well-provisioned database primary with a replica), names which load parameter will break it first and at roughly what multiple, and then scales in order: more stateless instances, caches and read replicas for read-heavy load, and partitioning only when writes or data volume outgrow one machine. It mentions that elasticity suits the stateless tier and that predictable peaks (launches, sales) should be provisioned in advance. "I'd shard from day one" with no load justification is a common weak signal.</p>`,
+          html: `<p>Interviewers want to see you scale <em>in response to a named bottleneck</em>, not by reflex. A good answer goes like this. Start with the simplest design that meets today's load with headroom, often stateless app servers behind a load balancer plus one well-provisioned database primary with a replica. Name which load parameter will break it first, and at roughly what multiple. Then scale in order: more stateless instances, caches and read replicas for read-heavy load, and partitioning only when writes or data volume outgrow one machine.</p>
+<p>Mention that elasticity suits the stateless tier, and that predictable peaks like launches or sales should be provisioned in advance. "I'd shard from day one" with no load justification is a common weak signal.</p>`,
         },
         {
           type: "quiz",
@@ -505,7 +533,7 @@ DDIA.registerDeepDive("ch1", {
             "A must scale up and B must scale out",
           ],
           answer: 1,
-          explain: "Throughput alone doesn't determine the design. A is dominated by per-request overhead and concurrency; B by long transfers, resumability and storage bandwidth. Option A is the tempting one because the bytes per second match, but bytes per second is only one load parameter. B's low request count doesn't make it simple (C), and neither scaling direction follows from these numbers alone (D): you design around the load parameters that dominate.",
+          explain: "Throughput alone doesn't determine the design. System A is dominated by per-request overhead and concurrency; system B by long transfers, resumability and storage bandwidth. Option A is the tempting one because the bytes per second match, but bytes per second is only one load parameter. B's low request count doesn't make it simple (C), and neither scaling direction follows from these numbers alone (D). You design around the load parameters that dominate.",
         },
       ],
     },
@@ -517,9 +545,15 @@ DDIA.registerDeepDive("ch1", {
       concepts: ["maintainability", "operability"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>Writing the first version costs less than keeping it running for the next decade. Help the people on call see what's wrong, let the system do routine work, and give people a way to take over when they need to.</p>`,
+        },
+        {
           type: "problem",
           html: `<p>Imagine it is 3 a.m. and the on-call engineer's phone lights up with 40 alerts at once. The runbook links to a dashboard that was deleted last year. The only person who understood the replication setup left in the spring. The one obvious recovery command restarts every node at the same time, because the tool has no "one at a time" mode. None of this is a bug in the code, yet users are down for hours.</p>
-<p>The naive view treats operations as somebody else's job once the code is merged. But most of a system's cost arrives after launch, and because human and configuration errors are among the leading causes of outages (see the section on fault types), a system that is hard to operate is, in practice, an unreliable one.</p>`,
+<p>The naive view treats operations as somebody else's job once the code is merged. But most of a system's cost arrives after launch. As the section on fault types shows, human and configuration errors are among the leading causes of outages. That's why a system that's hard to operate is, in practice, an unreliable one.</p>`,
         },
         {
           type: "idea",
@@ -528,8 +562,8 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>The long tail of a system's life</h3>
-<p>Writing the first version is the cheap part. The expensive part is the years that follow: bug fixes, keeping it up, failure investigations, ports to new platforms, adaptations to new uses, technical-debt repayment and new features. A system that lives for a decade spends only a small slice of that decade on its first release.</p>
-<p>Few engineers enjoy inheriting a legacy system: cleaning up after someone else, coaxing an outdated platform along, forcing the system into jobs it was never designed for. No two legacy systems are miserable in quite the same way, so there is no universal cure. What we can do is design so that maintenance hurts less, and avoid writing tomorrow's legacy software today. The book breaks that goal into three design principles.</p>`,
+<p>Writing the first version is the cheap part. For years after launch, you fix bugs, keep the system up and find out why it goes down. You move it to new platforms, adapt it to new uses, pay down technical debt and add features. For a system that lasts a decade, the first release takes only a small slice of that time.</p>
+<p>Few engineers look forward to taking over an old system. You clean up someone else's mess, keep outdated platforms going and make the system do jobs it wasn't built for. Every old system is hard in its own way, so there's no fix that works for all of them. But we can make our own systems easier to keep running and change. The book gives us three ways to do that.</p>`,
         },
         {
           type: "keypoints",
@@ -543,8 +577,8 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Operability: good software needs good operations</h3>
-<p>Operators like to point out an asymmetry: a strong operations team can often compensate for weak or unfinished software, while even excellent software won't run reliably if it is operated badly. Operations is not a cleanup crew for the code; it is half of what makes the system work.</p>
-<p>Some operational work can and should be automated: failover, scaling, certificate renewal, rolling deploys. But automation doesn't take humans out of the loop, it moves them. People still have to set the automation up, make sure it works correctly, decide what should happen in situations nobody foresaw, and notice when it is quietly doing the wrong thing. A good operations team is typically responsible for the following.</p>`,
+<p>Operators like to point out an asymmetry. A strong operations team can often compensate for weak or unfinished software. But even excellent software won't run reliably if it is operated badly. Operations is not a cleanup crew for the code; it is half of what makes the system work.</p>
+<p>Some operational work can and should be automated: failover, scaling, certificate renewal, rolling deploys. But automation doesn't take humans out of the loop, it moves them. People still have to set the automation up and make sure it works correctly. They decide what should happen in situations nobody foresaw, and they notice when it is quietly doing the wrong thing. A good operations team is typically responsible for the following.</p>`,
         },
         {
           type: "list",
@@ -582,7 +616,7 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>Much of this is reliability engineering in disguise. Tooling that makes the safe action the easy one, such as a rollout that proceeds one region at a time by default, or a capacity-removal command that refuses to drop below a safe minimum, prevents the next human-error outage more cheaply than any amount of redundancy.</p>`,
+          html: `<p>Much of this is reliability engineering in disguise. Tooling that makes the safe action the easy one prevents the next human-error outage more cheaply than any amount of redundancy. Two examples: a rollout that proceeds one region at a time by default, and a capacity-removal command that refuses to drop below a safe minimum.</p>`,
         },
         {
           type: "realworld",
@@ -592,28 +626,28 @@ DDIA.registerDeepDive("ch1", {
               title: "Backups nobody had restored",
               year: "Jan 2017",
               tag: "untested backups",
-              html: `In January 2017 an engineer deleted GitLab's primary database directory by mistake, and only during recovery did the team find that its regular backups had been failing unnoticed; about six hours of database data was lost. The operability lesson: monitor that backups succeed and rehearse restores, because a backup job fails as quietly as anything else (<a href="#/ch12/learn/trust-but-verify">full story in Chapter 12</a>).`,
+              html: `In January 2017 an engineer deleted GitLab's primary database directory by mistake. Only during recovery did the team find that its regular backups had been failing unnoticed. About six hours of database data was lost. The operability lesson: monitor that backups succeed and rehearse restores, because a backup job fails as quietly as anything else (<a href="#/ch12/learn/trust-but-verify">full story in Chapter 12</a>).`,
             },
             {
               org: "Knight Capital",
               title: "One missed server, 45 minutes",
               year: "Aug 2012",
               tag: "manual deploy",
-              html: `Knight Capital's loss of more than $440 million in about 45 minutes began with a manual deploy that missed one of eight servers (<a href="#/ch4/learn/field-tags-evolution">the full story is in Chapter 4</a>). The SEC's $12 million fine cited inadequate deployment controls and reviews: an operability failure as much as a code one.`,
+              html: `Knight Capital lost more than $440 million in about 45 minutes. The loss began with a manual deploy that missed one of eight servers (<a href="#/ch4/learn/field-tags-evolution">the full story is in Chapter 4</a>). The SEC's $12 million fine cited inadequate deployment controls and reviews: an operability failure as much as a code one.`,
             },
             {
               org: "Amazon S3",
               title: "Tools that refuse unsafe input",
               year: "2017",
               tag: "safer tooling",
-              html: `After the February 2017 us-east-1 outage, caused by a mistyped input to a routine command (<a href="#/ch1/learn/fault-types">above</a>), AWS changed the capacity-removal tool to remove capacity more slowly and to refuse any operation that would take a subsystem below its minimum required capacity: making the safe thing the easy thing.`,
+              html: `The February 2017 us-east-1 outage was caused by a mistyped input to a routine command (<a href="#/ch1/learn/fault-types">above</a>). AWS responded by changing the capacity-removal tool. It now removes capacity more slowly, and refuses any operation that would take a subsystem below its minimum required capacity: making the safe thing the easy thing.`,
             },
             {
               org: "Google SRE",
               title: "A cap on toil",
               year: "2016",
               tag: "toil and error budgets",
-              html: `Google's <em>Site Reliability Engineering</em> book says SREs should spend at most 50% of their time on operational "toil" and the rest on engineering that reduces future toil, and introduces error budgets as a shared contract between development speed and reliability.`,
+              html: `Google's <em>Site Reliability Engineering</em> book says SREs should spend at most 50% of their time on operational "toil", and the rest on engineering that reduces future toil. It also introduces error budgets as a shared contract between development speed and reliability.`,
             },
           ],
         },
@@ -621,12 +655,14 @@ DDIA.registerDeepDive("ch1", {
           type: "callout",
           tone: "modern",
           title: "Operability became a discipline",
-          html: `<p>Since 2017 operability has acquired its own vocabulary and tools. <strong>Site Reliability Engineering</strong> made toil budgets and <strong>error budgets</strong> (the unreliability an SLO allows, spent on releases and experiments) mainstream. <strong>Declarative infrastructure</strong> turned "self-healing, with manual control" into a design pattern: Kubernetes controllers continuously reconcile the cluster's actual state with the desired state you declared, while <code>kubectl cordon</code> and <code>kubectl drain</code> let a human take a node out of service deliberately. And <strong>OpenTelemetry</strong>, formed in 2019 by merging OpenTracing and OpenCensus, standardized how services emit traces, metrics and logs, making the visibility row of the table far cheaper to achieve.</p>`,
+          html: `<p>Since 2017, operability has acquired its own vocabulary and tools. <strong>Site Reliability Engineering</strong> made toil budgets and <strong>error budgets</strong> mainstream; an error budget is the unreliability an SLO allows, spent on releases and experiments. <strong>Declarative infrastructure</strong> turned "self-healing, with manual control" into a design pattern. Kubernetes controllers keep checking what the cluster is doing and bring it back to the state you asked for. You can still take a node out of service yourself with <code>kubectl cordon</code> and <code>kubectl drain</code>.</p>
+<p>OpenTracing and OpenCensus merged in 2019 to form <strong>OpenTelemetry</strong>. It standardized how services send out traces, metrics and logs. That makes it much cheaper to see what a system is doing.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Operability is the "how would you run this?" part of a design interview that weak candidates skip. Strong candidates volunteer it: alerts on symptoms users feel (p99, error rate) rather than on every internal counter; deploys that are staged, canaried and quick to roll back; taking a node down for maintenance without downtime; which failure handling is automatic, which needs a human, and how that human overrides the automation; and backups whose restores are actually tested. Citing a real incident to justify a safeguard (GitLab's untested backups, Knight Capital's partial deploy) makes the point stick.</p>`,
+          html: `<p>Interviewers want to know how you'd run the system, so bring it up before they ask. Alert on what users feel, such as a high p99 or error rate, instead of on every internal counter. Try a release on a small group first, roll it out in stages and make it easy to undo. Show how you'd take a node down without an outage.</p>
+<p>Explain what the system fixes on its own, when a person steps in and how they take over. Test that you can restore your backups. Give a real reason for each safeguard, such as GitLab's untested backups or Knight Capital's partial deploy.</p>`,
         },
         {
           type: "quiz",
@@ -638,7 +674,7 @@ DDIA.registerDeepDive("ch1", {
             "It alerts on every metric so nothing is missed",
           ],
           answer: 1,
-          explain: "Option A is the tempting one: self-healing is valuable, but automation only covers the situations its authors anticipated, and without visibility and manual control operators are helpless in the rest. A single untouchable server (C) can't be patched or maintained without downtime and is one failure away from an outage. Alerting on everything (D) buries the real problems in noise.",
+          explain: "Option A is the tempting one: self-healing is valuable. But automation only covers the situations its authors anticipated, and without visibility and manual control, operators are helpless in the rest. A single untouchable server (C) can't be patched or maintained without downtime, and it is one failure away from an outage. Alerting on everything (D) buries the real problems in noise.",
         },
       ],
     },
@@ -650,8 +686,14 @@ DDIA.registerDeepDive("ch1", {
       concepts: ["simplicity", "evolvability", "accidental-complexity", "abstraction"],
       blocks: [
         {
+          type: "callout",
+          tone: "insight",
+          title: "In plain words",
+          html: `<p>A system can be hard to change because of old workarounds, even when the job it does is simple. Remove those workarounds and give people a simple way to use each part without knowing how it works inside.</p>`,
+        },
+        {
           type: "problem",
-          html: `<p>Small projects can have code that is a pleasure to read: short, direct, obviously correct. As they grow, many drift into what Brian Foote and Joseph Yoder called a <strong>big ball of mud</strong> (1997), where everything depends on everything and every change risks breaking something far away. Much of that complexity isn't demanded by the problem at all. It comes from workarounds, special cases, performance hacks and leaky tools, and it makes change slow and dangerous exactly when change is needed, which is always: new features, new regulations, new scale.</p>
+          html: `<p>Small projects can have code that is a pleasure to read: short, direct, obviously correct. As they grow, many drift into a <strong>big ball of mud</strong>, as Brian Foote and Joseph Yoder called it in 1997. Everything depends on everything, and every change risks breaking something far away. Much of that complexity isn't demanded by the problem at all. It comes from workarounds, special cases, performance hacks and leaky tools. It makes change slow and dangerous exactly when change is needed, and change is always needed: new features, new regulations, new scale.</p>
 <p>The naive fix is to cut features until the system feels simple again. That aims at the wrong target. What has to go is the complexity the <em>implementation</em> added, not the complexity the <em>problem</em> genuinely has.</p>`,
         },
         {
@@ -670,10 +712,10 @@ DDIA.registerDeepDive("ch1", {
 <li><strong>hacks to solve performance problems</strong> that bypass the normal code paths;</li>
 <li><strong>special cases</strong> that work around problems elsewhere instead of fixing them.</li>
 </ul>
-<p>The cost is real. Maintenance gets harder, budgets and schedules overrun, and each change carries more risk, because in a system nobody fully understands it's easy to overlook an implicit assumption, a side effect or a surprising interaction. Reducing complexity improves maintainability directly, which makes simplicity a goal in its own right.</p>
+<p>The cost is real. Maintenance gets harder, budgets and schedules overrun, and each change carries more risk. In a system nobody fully understands, it's easy to overlook an implicit assumption, a side effect or a surprising interaction. Reducing complexity improves maintainability directly, which makes simplicity a goal in its own right.</p>
 <h3>Essential vs accidental complexity</h3>
-<p>Simplicity doesn't have to mean fewer features. The useful distinction goes back to Fred Brooks's essay "No Silver Bullet" (1986): some complexity is <strong>essential</strong>, inherent in the problem; the rest is <strong>accidental</strong>, a product of how we chose to solve it. Moseley and Marks sharpened the idea in "Out of the Tar Pit" (2006): complexity counts as accidental when the users' problem doesn't demand it and it exists only because of how the software was built.</p>
-<p>Tax rules that differ across 50 jurisdictions are essential complexity; no design makes them disappear. Code that retries and de-duplicates every read because a home-grown cache occasionally returns stale data is accidental: fix the cache, or use a component that guarantees what you need, and the workaround vanishes without taking any feature with it. The main tool for removing accidental complexity is abstraction. Here is what one familiar abstraction hides.</p>`,
+<p>Simplicity doesn't have to mean fewer features. The useful distinction goes back to Fred Brooks's essay "No Silver Bullet" (1986). Some complexity is <strong>essential</strong>: inherent in the problem itself. The rest is <strong>accidental</strong>: a product of how we chose to solve it. Moseley and Marks sharpened the idea in "Out of the Tar Pit" (2006). Complexity counts as accidental when the users' problem doesn't demand it, and it exists only because of how the software was built.</p>
+<p>Tax rules that differ across 50 jurisdictions are essential complexity; no design makes them disappear. Code that retries and de-duplicates every read, because a home-grown cache occasionally returns stale data, is accidental. Fix the cache, or use a component that guarantees what you need, and the workaround vanishes without taking any feature with it. The main tool for removing accidental complexity is abstraction. Here is what one familiar abstraction hides.</p>`,
         },
         {
           type: "diagram",
@@ -703,21 +745,21 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Abstraction: the main tool</h3>
-<p>A good <strong>abstraction</strong> puts a small, clean interface in front of a large amount of machinery, so you can rely on the machinery without understanding it. That buys three things at once: it can serve a wide range of applications; reusing it is far cheaper than rebuilding similar machinery again and again; and when the component underneath improves, every application using it benefits.</p>
-<p>A high-level language spares you machine code, register allocation and raw system calls; the machine code still runs, you just never write it. SQL spares you the on-disk and in-memory data structures, other clients' concurrent requests, and the inconsistent state a crash would otherwise leave. Nobody writing that <code>SELECT</code> reasons about B-tree pages or the write-ahead log, which is precisely what keeps applications on top of databases manageable.</p>
-<p>Finding good abstractions is hard, especially in distributed systems. There is no shortage of good distributed algorithms; what's scarce is a way to wrap them into building blocks that keep the overall system understandable. Much of this book is a search for such abstractions: transactions (Chapter 7), consensus and coordination services (Chapter 9), and logs and derived data (Chapters 11 and 12).</p>`,
+<p>A good <strong>abstraction</strong> puts a small, clean interface in front of a large amount of machinery, so you can rely on the machinery without understanding it. That buys three things at once. It can serve a wide range of applications. Reusing it is far cheaper than rebuilding similar machinery again and again. And when the component underneath improves, every application using it benefits.</p>
+<p>A high-level language spares you machine code, register allocation and raw system calls. The machine code still runs; you just never write it. SQL spares you the on-disk and in-memory data structures, other clients' concurrent requests, and the inconsistent state a crash would otherwise leave. Nobody writing that <code>SELECT</code> reasons about B-tree pages or the write-ahead log, which is precisely what keeps applications on top of databases manageable.</p>
+<p>Finding good abstractions is hard, especially in distributed systems. There is no shortage of good distributed algorithms. What's scarce is a way to wrap them into building blocks that keep the overall system understandable. Much of the book looks for such abstractions. Chapter 7 covers transactions, and Chapter 9 covers consensus and coordination services. Chapters 11 and 12 cover logs and derived data.</p>`,
         },
         {
           type: "callout",
           tone: "warning",
           title: "Abstractions that lie",
-          html: `<p>A good abstraction hides details without lying about its properties. Joel Spolsky's "Law of Leaky Abstractions" (2002, beyond the book) observes that every non-trivial abstraction leaks to some degree; the dangerous ones pretend they don't. The classic example is an RPC framework that makes a network call look exactly like a local function call, hiding the timeouts, partial failures and "did my request run or not?" ambiguity that make network calls fundamentally different (Chapters 4 and 8). An abstraction that documents how it leaks is far easier to build on than one that fails in ways its interface said were impossible.</p>`,
+          html: `<p>A good abstraction hides details without lying about its properties. Joel Spolsky's "Law of Leaky Abstractions" (2002, beyond the book) observes that every non-trivial abstraction leaks to some degree. The dangerous ones pretend they don't. The classic example is an RPC framework that makes a network call look exactly like a local function call. It hides the timeouts, partial failures and "did my request run or not?" ambiguity that make network calls fundamentally different (Chapters 4 and 8). An abstraction that documents how it leaks is far easier to build on than one that fails in ways its interface said were impossible.</p>`,
         },
         {
           type: "text",
           html: `<h3>Evolvability: requirements will change</h3>
-<p>Requirements drift constantly. Some changes come from learning (new facts about the domain, use cases nobody foresaw), some from the business (shifting priorities, feature requests), some from outside (new platforms, new laws and regulations), and some from success itself, when growth forces architectural changes like those in the scaling section.</p>
-<p>Agile teams already have habits for change, test-driven development and refactoring among them, but those habits operate on code: a few files inside one application. The book asks the same question one level up, for a whole <strong>data system</strong> made of several applications or services with different characteristics. For instance: how would you "refactor" Twitter's timelines from approach 1 (compute on read) to approach 2 (fan out on write) while the system keeps serving hundreds of thousands of reads per second?</p>`,
+<p>Requirements keep changing as you learn more about the problem or see people use the system in ways you didn't expect. The business shifts priorities and asks for features. New platforms, laws and regulations force changes too. Even success can force a redesign when the system has more work than it can handle, as the scaling section shows.</p>
+<p>Agile teams already have habits for change; test-driven development and refactoring are two. But those habits operate on code: a few files inside one application. The book asks the same question one level up, for a whole <strong>data system</strong> made of several applications or services with different characteristics. For instance: how would you "refactor" Twitter's timelines from approach 1 (compute on read) to approach 2 (fan out on write)? The system must keep serving hundreds of thousands of reads per second the whole time.</p>`,
         },
         {
           type: "diagram",
@@ -754,7 +796,7 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>Whether such a migration is a project or a nightmare depends mostly on the two earlier ideas: a system built from clear abstractions, with little accidental complexity, is one you can reason about well enough to change. The book gives this system-level agility its own name, <strong>evolvability</strong>. Later chapters supply the tools: encodings that let old and new code read each other's data during a rolling upgrade (Chapter 4), and the ability to rebuild derived data, such as timelines and indexes, by reprocessing the source data (Chapters 10 and 12).</p>`,
+          html: `<p>Whether such a migration is a project or a nightmare depends mostly on the two earlier ideas. A system built from clear abstractions, with little accidental complexity, is one you can reason about well enough to change. The book gives this system-level agility its own name: <strong>evolvability</strong>. Later chapters supply the tools. Encodings let old and new code read each other's data during a rolling upgrade (Chapter 4). And derived data, such as timelines and indexes, can be rebuilt by reprocessing the source data (Chapters 10 and 12).</p>`,
         },
         {
           type: "realworld",
@@ -778,14 +820,14 @@ DDIA.registerDeepDive("ch1", {
               title: "140 services back into one",
               year: "2018",
               tag: "complexity correction",
-              html: `Segment's post "Goodbye Microservices" explains how running a separate service and queue for each of more than 140 destinations created so much operational and code complexity that the team consolidated them into a single service and repository.`,
+              html: `Segment's post "Goodbye Microservices" explains how the team ran a separate service and queue for each of more than 140 destinations. That created so much operational and code complexity that they consolidated them all into a single service and repository.`,
             },
             {
               org: "Amazon Prime Video",
               title: "From distributed to a single process",
               year: "2023",
               tag: "complexity correction",
-              html: `Prime Video's tech blog reported moving its audio/video quality-monitoring service from a distributed design built on AWS Step Functions and Lambda to a single-process application running on ECS, cutting infrastructure cost by about 90%.`,
+              html: `Prime Video's tech blog reported moving its audio/video quality-monitoring service from a distributed design built on AWS Step Functions and Lambda to a single-process application running on ECS. Infrastructure cost dropped by about 90%.`,
             },
           ],
         },
@@ -793,12 +835,12 @@ DDIA.registerDeepDive("ch1", {
           type: "callout",
           tone: "modern",
           title: "Complexity correction in public",
-          html: `<p>Segment and Prime Video show a post-2017 pattern: teams publicly undoing distribution that cost more complexity than it saved. The lesson isn't "microservices are bad". Service boundaries are abstractions too, and a boundary that doesn't match the problem is accidental complexity. S3's 2020 consistency change shows the opposite payoff: improve what sits behind a good abstraction, and every application on top can delete code.</p>`,
+          html: `<p>Since 2017, teams like Segment and Prime Video have written about bringing services back together when splitting them up made the system harder to run and change. Microservices can still make sense. A service boundary is an abstraction. If it doesn't fit the problem, it adds accidental complexity. S3's 2020 consistency change shows what a good boundary buys you: improve what happens behind it, and every app on top can drop its workarounds.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>This shows up in two ways. In design reviews, strong candidates separate essential from accidental complexity and propose removing the latter (a cache needing manual invalidation everywhere, a bespoke queue, a service boundary that forces distributed transactions) before adding new machinery. In migration questions ("how would you change the data model of a live system?"), a strong answer describes an online migration: dual-write, backfill, verify by comparing old and new, switch reads, switch writes, remove the old path, each step reversible. "Take a maintenance window and run a script" is a weak answer for a system at scale.</p>`,
+          html: `<p>This shows up in two ways. In design reviews, strong candidates separate essential from accidental complexity, and propose removing the latter before adding new machinery. The usual suspects: a cache needing manual invalidation everywhere, a bespoke queue, a service boundary that forces distributed transactions. In migration questions ("how would you change the data model of a live system?"), a good answer describes an online migration. The steps: dual-write, backfill, verify by comparing old and new, switch reads, switch writes, remove the old path. Each step is reversible. "Take a maintenance window and run a script" is a weak answer for a system at scale.</p>`,
         },
         {
           type: "quiz",
@@ -810,7 +852,7 @@ DDIA.registerDeepDive("ch1", {
             "Showing prices in each user's local currency",
           ],
           answer: 1,
-          explain: "Options A, C and D are part of the problem as users see it: essential complexity, however painful (C is the tempting distractor because it's so intricate, but no design makes those rules go away). The retry-and-dedupe logic exists only because of an implementation choice, a cache that can return stale data; a better abstraction, or a correctly invalidated cache, removes it without removing any feature.",
+          explain: "Options A, C and D are part of the problem as users see it: essential complexity, however painful. C is the tempting distractor because it's so intricate, but no design makes those rules go away. The retry-and-dedupe logic exists only because of an implementation choice: a cache that can return stale data. A better abstraction, or a correctly invalidated cache, removes it without removing any feature.",
         },
       ],
     },
@@ -818,10 +860,10 @@ DDIA.registerDeepDive("ch1", {
 
   takeaways: [
     "<strong>You are a data-system designer.</strong> Once your code glues a database, cache, index and queue together, the guarantees of the whole are yours to define and defend.",
-    "<strong>Faults are normal; failures are what you design against.</strong> Tolerate specific, named faults, recover fast (time to recover counts as much as time between failures), and exercise the machinery by injecting faults on purpose.",
+    "<strong>Faults are normal.</strong> Say which faults your system can handle without failing, then test those defenses by causing faults on purpose. How fast you recover matters as much as how often things break.",
     "<strong>Redundancy only beats independent faults.</strong> Correlated software bugs and human changes need testing, isolation, restarts, staged rollouts, fast rollback and monitoring.",
-    "<strong>\"Scalable\" needs a load parameter.</strong> Find the number that dominates the work (for Twitter, followers per author rather than tweets per second) and plan for its growth, including its skew.",
-    "<strong>Response time is a distribution.</strong> Use p50 for the typical case and p95/p99/p99.9 for the tail, measure on the client, and merge histograms instead of averaging percentiles.",
+    "<strong>\"Scalable\" needs a load parameter.</strong> Find what drives the work. For Twitter that was followers per author, not tweets per second. Plan for growth at the extremes as well as around the average.",
+    "<strong>Response time is a distribution.</strong> Measure on the client and use p50 for typical requests and p95, p99 and p99.9 for slow ones. To combine results, merge the histograms rather than averaging the percentiles.",
     "<strong>Tails come from queues and fan-out.</strong> Busy servers queue, one slow call slows a whole page, and with 100-way fan-out a backend's 1% becomes 63% of page loads.",
     "<strong>Architectures are bets on load.</strong> Scale up while it's cheap, scale out when you must, and expect to rethink the design at every order of magnitude.",
     "<strong>Most of the cost comes after launch.</strong> Operability, simplicity (no accidental complexity) and evolvability decide whether a system can keep changing safely.",
@@ -830,7 +872,7 @@ DDIA.registerDeepDive("ch1", {
   connections: [
     { to: "ch2", html: "Evolvability starts with the data model: schema-on-read vs schema-on-write decides how painful a requirement change is, and Twitter's timeline is also a normalization vs denormalization decision." },
     { to: "ch3", html: "Opens the \"database\" box of the composite system: storage engines, indexes, and OLTP vs OLAP workloads, each with very different load parameters." },
-    { to: "ch4", html: "Rolling upgrades (the operability win from tolerating machine loss) only work if old and new code can read each other's data: backward and forward compatible encodings are evolvability at the data level." },
+    { to: "ch4", html: "Rolling upgrades (the operability win from tolerating machine loss) only work if old and new code can read each other's data. Backward and forward compatible encodings are evolvability at the data level." },
     { to: "ch5", html: "Redundancy for data is replication: this chapter's defense against hardware faults becomes leaders, followers, failover and replication lag." },
     { to: "ch6", html: "Scaling out stateful data means partitioning; Twitter's celebrity problem reappears as hot keys and skewed load." },
     { to: "ch7", html: "Transactions are the book's flagship example of a good abstraction: they remove accidental complexity (crash recovery, concurrent clients) from application code, exactly the simplicity argument made here." },

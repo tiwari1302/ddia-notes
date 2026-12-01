@@ -6,9 +6,9 @@ DDIA.registerChapter({
   number: 3,
   title: "Storage and Retrieval",
   tagline: "How databases lay out bytes: logs vs pages for fast lookups, rows vs columns for analytics, and what each choice costs.",
-  overview: `<p>This chapter is about what a database does with your bytes: how it lays them out on disk or in memory, and how it finds them again. You will rarely write a storage engine, but you constantly <strong>choose and tune</strong> one, and that choice sets your write throughput, your p99 latency, your disk bill and the shape your queries should take. For transactional work the chapter compares two families: <strong>log-structured</strong> engines (append-only files merged in the background: Bitcask, LevelDB, RocksDB, Cassandra) and <strong>page-oriented</strong> engines (B-trees updated in place: PostgreSQL, InnoDB, SQL Server). For analytics it adds a third layout, <strong>column-oriented</strong> storage.</p>
-<p>The central tension: <strong>every index speeds up reads and slows down writes</strong>. Appending is the cheapest possible write, because sequential I/O is far faster than seeking to scattered pages, but an unindexed log has to scan everything to answer a read. Every design in the chapter buys back read speed with some mix of RAM, background rewriting and extra space, which the chapter frames as <a href="#/ch3/learn/lsm-vs-btree">write, read and space amplification</a>. No engine avoids all three; you pick the one your workload minds least.</p>
-<p>The ideas build on each other. A <a href="#/ch3/learn/log-and-hash-index">log with an in-memory hash index</a> gives fast writes and point reads, but it needs every key in RAM and can't serve ranges. <a href="#/ch3/learn/sstables-and-lsm-trees">Sorting the segments</a> fixes both and leads to the LSM-tree, which <a href="#/ch3/learn/bloom-filters-and-compaction">Bloom filters and compaction</a> make practical. <a href="#/ch3/learn/b-trees">B-trees</a> go the other way and overwrite fixed-size pages, which is why they need a <a href="#/ch3/learn/write-ahead-log">write-ahead log</a> to survive crashes. After <a href="#/ch3/learn/other-indexes">secondary, multi-dimensional, full-text and in-memory indexes</a>, the chapter turns to a different workload. <a href="#/ch3/learn/oltp-vs-olap">Analytic queries</a> scan billions of rows but only a few columns, so warehouses use star schemas, <a href="#/ch3/learn/column-storage">column storage and compression</a>, LSM-style <a href="#/ch3/learn/column-writes-and-cubes">write buffering and precomputed aggregates</a>.</p>`,
+  overview: `<p>A database has to lay out your bytes on disk or in memory, then find them again. You will rarely write a storage engine, but you constantly <strong>choose and tune</strong> one. That choice affects write throughput, p99 latency, disk costs and the queries you can run well. For transactional work, the chapter compares two families. <strong>Log-structured</strong> engines append to files and merge them in the background. Bitcask, LevelDB, RocksDB and Cassandra work this way. <strong>Page-oriented</strong> engines update B-trees in place, as PostgreSQL, InnoDB and SQL Server do. For analytics, it adds a third layout: <strong>column-oriented</strong> storage.</p>
+<p><strong>Every index speeds up reads and slows down writes</strong>. That is the chapter's central trade-off. Appending is the cheapest write because sequential I/O is much faster than seeking to scattered pages. Without an index, though, a read must scan the whole log. Each design buys back read speed with RAM, background rewriting, extra space, or a mix of all three. The chapter calls these costs <a href="#/ch3/learn/lsm-vs-btree">write, read and space amplification</a>. No engine avoids all three. You pick the engine whose costs your workload minds least.</p>
+<p>The ideas build on each other. A <a href="#/ch3/learn/log-and-hash-index">log with an in-memory hash index</a> gives fast writes and point reads, but every key must fit in RAM and range queries don't work. <a href="#/ch3/learn/sstables-and-lsm-trees">Sorting the segments</a> fixes both problems and leads to the LSM-tree. <a href="#/ch3/learn/bloom-filters-and-compaction">Bloom filters and compaction</a> then make it practical. <a href="#/ch3/learn/b-trees">B-trees</a> take the opposite approach: they overwrite fixed-size pages, so they need a <a href="#/ch3/learn/write-ahead-log">write-ahead log</a> to survive crashes. Next come <a href="#/ch3/learn/other-indexes">secondary, multi-dimensional, full-text and in-memory indexes</a>. The chapter then turns to analytics. <a href="#/ch3/learn/oltp-vs-olap">Analytic queries</a> scan billions of rows but use only a few columns. Warehouses therefore use star schemas, <a href="#/ch3/learn/column-storage">column storage and compression</a>, and LSM-style <a href="#/ch3/learn/column-writes-and-cubes">write buffering and precomputed aggregates</a>.</p>`,
 
   // ------------------------------------------------------------------
   // CONCEPTS (teaching order, grouped by deep-dive section)
@@ -18,37 +18,37 @@ DDIA.registerChapter({
     {
       id: "log-structured-storage",
       term: "Log-structured storage",
-      def: `A storage engine whose data files are <strong>append-only logs</strong>. Every write, including an update or a delete (written as a tombstone), adds a record at the end, and nothing already written is ever modified. "Log" here means the data's own append-only sequence of records, not human-readable application logs. Because old versions pile up, the engine closes files into segments and <strong>compacts</strong> them in the background to drop overwritten values.`,
-      problem: `Update-in-place engines spend their time seeking to scattered disk locations, and a crash mid-overwrite can leave a half-written record. Appending makes every write sequential and leaves old data untouched.`,
-      why: `The mechanism is the disk. On an HDD a random write pays a seek plus rotational delay of several milliseconds, which caps one disk at roughly 100–200 random writes per second, while sequential writes stream at 100+ MB/s. SSDs prefer large sequential writes too, because flash erases whole blocks and the drive must garbage-collect small scattered overwrites. Immutability also makes crash recovery simpler (no record is ever half-overwritten) and concurrency simpler (closed segments can be read without locks). The costs are that reads need an index and the disk needs regular compaction.`,
-      ex: `Bitcask (Riak), LevelDB, RocksDB, Cassandra, HBase and Lucene's segments are all log-structured. Kafka stores each partition as append-only segment files, and compacted topics (<code>cleanup.policy=compact</code>) keep only the latest record per key. SSD firmware (the flash translation layer) is log-structured internally.`,
+      def: `A log-structured engine stores data in <strong>append-only logs</strong>. Every write adds a record at the end, including updates and deletes (written as tombstones), and nothing already written is ever modified. Here, "log" means the data's own record sequence, not application logs. Because old versions pile up, the engine closes files into segments and <strong>compacts</strong> them in the background, which means merging them to drop overwritten values.`,
+      problem: `Update-in-place engines must seek to scattered disk locations. A crash during an overwrite can also leave a half-written record. Appending makes every write sequential and leaves old data untouched.`,
+      why: `The design follows the disk. On an HDD, a random write pays a seek plus rotational delay of several milliseconds. That caps one disk at roughly 100–200 random writes per second, while sequential writes stream at 100+ MB/s. SSDs also prefer large sequential writes. Flash erases whole blocks, so small scattered overwrites force the drive to garbage-collect them. Immutability simplifies crash recovery because no record is half-overwritten. It also simplifies concurrency because closed segments can be read without locks. The trade-off is that reads need an index, and the disk needs regular compaction.`,
+      ex: `Bitcask (Riak), LevelDB, RocksDB, Cassandra, HBase and Lucene's segments are all log-structured. Kafka stores each partition as append-only segment files. Compacted topics (<code>cleanup.policy=compact</code>) keep only the latest record per key. SSD firmware, called the flash translation layer, is also log-structured internally.`,
       section: "log-and-hash-index",
     },
     {
       id: "database-index",
       term: "Index (and its write cost)",
-      def: `An extra structure, <strong>derived from the primary data</strong>, that lets queries locate records without scanning everything. It changes how fast queries run, not what they return. It must also be updated on every write, so <strong>indexes speed up reads and slow down writes</strong>.`,
-      problem: `An append-only log makes writes O(1) but reads O(n): a 50 GB log scanned at about 500 MB/s takes about 100 seconds per lookup, and the file only grows.`,
-      why: `This is the basic trade-off of the chapter. Every insert and delete, and every update that touches an indexed column, also has to maintain each index (and log that change in the WAL). So databases don't index everything by default. You choose indexes from your actual query patterns. A hash map, an SSTable's sparse index, a B-tree and a column store's sort order are all indexes in this sense.`,
-      ex: `In PostgreSQL, <code>CREATE INDEX ON users (email)</code> turns a login from a sequential scan of every row into a descent of 3–4 B-tree pages. <code>pg_stat_user_indexes</code> with <code>idx_scan = 0</code> shows indexes that cost every write and serve no reads.`,
+      def: `An index is an extra structure <strong>derived from the primary data</strong> that finds records without scanning everything. It changes query speed, not query results, and must be updated on every write, so <strong>indexes speed up reads and slow down writes</strong>.`,
+      problem: `An append-only log makes writes O(1) but reads O(n). Scanning a 50 GB log at about 500 MB/s takes about 100 seconds per lookup, and the file only grows.`,
+      why: `This is the chapter's basic trade-off. Every insert and delete must maintain each index. So must every update that touches an indexed column, and each index change also goes in the WAL. Databases therefore don't index everything by default. Choose indexes from your actual query patterns. A hash map, an SSTable's sparse index, a B-tree and a column store's sort order are all indexes in this sense.`,
+      ex: `In PostgreSQL, <code>CREATE INDEX ON users (email)</code> changes a login from a sequential scan of every row into a descent through 3–4 B-tree pages. Use <code>pg_stat_user_indexes</code> with <code>idx_scan = 0</code> to find indexes that tax every write but serve no reads.`,
       section: "log-and-hash-index",
     },
     {
       id: "sequential-vs-random-io",
       term: "Sequential vs random I/O",
-      def: `Accessing contiguous bytes in order, versus jumping between scattered locations. On an HDD a random access pays a mechanical <strong>seek plus rotation</strong> (several ms), while sequential I/O streams at 100+ MB/s. On SSDs the gap is smaller, but small random writes still cause internal garbage collection and wear.`,
-      problem: `Engines that overwrite scattered locations are limited by seeks, about 100–200 random writes per second per HDD. Turning writes into appends unlocked much higher write throughput.`,
-      why: `This hardware fact drives the first half of the chapter. Log-structured engines turn random writes into sequential ones. B-trees use pages large enough, and trees shallow enough, that a lookup needs only a few random reads. Even NVMe SSDs that handle hundreds of thousands of random IOPS benefit from large sequential writes: flash can only be erased in big blocks, so scattered small overwrites make the drive copy data around internally (flash-level write amplification) and wear out sooner.`,
-      ex: `Kafka's design documentation cites a six-disk 7200 rpm RAID-5 array doing about 600 MB/s of linear writes but only about 100 KB/s of random writes, a gap of over 6000x. That's why Kafka writes partitions as append-only files and leans on the OS page cache.`,
+      def: `Sequential I/O accesses contiguous bytes in order, while random I/O jumps between scattered locations. On an HDD, random access pays a mechanical <strong>seek plus rotation</strong> of several ms, while sequential I/O streams at 100+ MB/s. SSDs narrow the gap, but small random writes still cause internal garbage collection and wear.`,
+      problem: `Engines that overwrite scattered locations are limited by seeks. One HDD handles about 100–200 random writes per second. Turning writes into appends unlocked much higher write throughput.`,
+      why: `This hardware fact drives the first half of the chapter. Log-structured engines turn random writes into sequential ones. B-trees use large pages and shallow trees, so a lookup needs only a few random reads. Even NVMe SSDs that handle hundreds of thousands of random IOPS benefit from large sequential writes. Flash can only be erased in big blocks. So small scattered overwrites make the drive copy data internally, causing flash-level write amplification and earlier wear.`,
+      ex: `Kafka's design documentation cites a six-disk 7200 rpm RAID-5 array. It achieved about 600 MB/s of linear writes but only about 100 KB/s of random writes, a gap of over 6000x. That's why Kafka writes partitions as append-only files and relies on the OS page cache.`,
       section: "log-and-hash-index",
     },
     {
       id: "hash-index",
       term: "Hash index",
-      def: `An <strong>in-memory hash map from each key to the byte offset</strong> of its newest value in an append-only data file. A write appends a record and updates the map; a read is one hash lookup plus at most one disk read (none if the OS page cache holds the block). Data is split into segments. The book gives each segment its own map, checked newest first; Bitcask keeps one map for all segments (its keydir), whose entries also name the file.`,
-      problem: `An append-only log with no index must scan the whole file on every read (O(n)).`,
-      why: `It's about as fast as point lookups get, and it fits workloads with many updates to a modest number of keys (key = video URL, value = play count). Making it production-grade takes several pieces: a binary, length-prefixed record format; tombstones for deletes; background merging of closed segments; a CRC per record to detect torn records after a crash; a single writer thread; and <strong>hint files</strong> (on-disk snapshots of a segment's keys and offsets) so a restart doesn't have to read every value. The limits are hard ones. <strong>Every key must fit in RAM</strong>, since an on-disk hash map needs random I/O and is expensive to grow. <strong>Range queries are hopeless</strong>, because hashing scatters neighboring keys: "all keys from user:1000 to user:2000" becomes one lookup per key.`,
-      ex: `Bitcask, Riak's default storage backend: an in-memory "keydir" maps every key to file id, offset and value size; merges rewrite only live values and write hint files. Redis's main dictionary and MySQL's MEMORY engine are in-memory hash indexes. PostgreSQL also offers on-disk hash indexes (crash-safe since version 10), but B-trees remain its default.`,
+      def: `A hash index is an <strong>in-memory map from each key to the byte offset</strong> of its newest value in an append-only file. A write appends a record and updates the map. A read needs one hash lookup plus at most one disk read, or none if the OS page cache holds the block. The book gives each data segment its own map, checked newest first. Bitcask instead has one map for all segments, its keydir, whose entries also name the file.`,
+      problem: `Without an index, every read of an append-only log must scan the whole file: O(n).`,
+      why: `A hash index is about as fast as point lookups get. It suits many updates to a modest number of keys, such as key = video URL and value = play count. A production engine needs a binary, length-prefixed record format and tombstones for deletes. It also needs background merging of closed segments and a single writer thread. A CRC per record detects torn records after a crash. <strong>Hint files</strong> are on-disk snapshots of a segment's keys and offsets, so a restart need not read every value. The limits are firm. <strong>Every key must fit in RAM</strong> because an on-disk hash map needs random I/O and is expensive to grow. <strong>Range queries are hopeless</strong> because hashing scatters neighboring keys. "All keys from user:1000 to user:2000" becomes one lookup per key.`,
+      ex: `Bitcask is Riak's default storage backend. Its in-memory "keydir" maps every key to a file id, offset and value size. Merges rewrite only live values and write hint files. Redis's main dictionary and MySQL's MEMORY engine are in-memory hash indexes. PostgreSQL also has on-disk hash indexes, crash-safe since version 10, but B-trees remain its default.`,
       section: "log-and-hash-index",
     },
 
@@ -56,37 +56,37 @@ DDIA.registerChapter({
     {
       id: "sstable",
       term: "SSTable (Sorted String Table)",
-      def: `An <strong>immutable</strong> segment file whose key-value pairs are <strong>sorted by key</strong>, with each key at most once per file. It is written once, sequentially, and never modified. Records are grouped into blocks of a few KB that can be compressed, and a sparse index points at the block starts.`,
-      problem: `Hash-indexed segments need every key in RAM, can't serve range queries, and merging them needs hash lookups. Sorting the segments fixes all three.`,
-      why: `Sorting buys three things. (1) <strong>Merging</strong> several SSTables works like the merge step of mergesort: stream the inputs side by side, write the smallest key, and on ties keep the value from the newest segment. Memory use doesn't depend on file size. (2) A <strong>sparse index</strong> is enough, because a key's location is bracketed by its indexed neighbors. (3) <strong>Ranges are contiguous</strong> on disk, and sorted blocks compress well. Immutability means readers need no locks, and a merged file atomically replaces its inputs.`,
-      ex: `The name comes from Google's Bigtable paper (2006). LevelDB and RocksDB <code>.sst</code> files, Cassandra SSTables and HBase HFiles belong to the same family, each with a per-file block index and Bloom filter.`,
+      def: `An SSTable is an <strong>immutable</strong> segment file with key-value pairs <strong>sorted by key</strong> and each key appearing at most once. It is written once, sequentially, then never modified. Records live in compressible blocks of a few KB, and a sparse index points to the block starts.`,
+      problem: `Hash-indexed segments need every key in RAM and can't serve range queries. Merging them also needs hash lookups. Sorting the segments fixes all three problems.`,
+      why: `Sorting buys three things. (1) <strong>Merging</strong> works like the merge step of mergesort: stream the inputs side by side, write the smallest key, and keep the newest segment's value on ties. Memory use doesn't depend on file size. (2) A <strong>sparse index</strong> is enough because the indexed keys on either side bracket a key's location. (3) <strong>Ranges are contiguous</strong> on disk, and sorted blocks compress well. Immutability means readers need no locks. A merged file atomically replaces its inputs.`,
+      ex: `The name comes from Google's Bigtable paper (2006). LevelDB and RocksDB <code>.sst</code> files, Cassandra SSTables and HBase HFiles belong to the same family. Each has a per-file block index and Bloom filter.`,
       section: "sstables-and-lsm-trees",
     },
     {
       id: "sparse-index",
       term: "Sparse index",
-      def: `An in-memory index that holds <strong>only one key per block</strong> (every few KB) of a sorted file. A lookup finds the two indexed keys that bracket the target, then reads and scans that one block. For example, "length" must lie in the block that starts at "lemon" (@4096), because the next block starts at "lid" (@8192).`,
-      problem: `Keeping every key in RAM, as a hash index must, doesn't scale to billions of keys.`,
-      why: `Memory scales with the number of blocks, not keys: with 4 KB blocks of 100-byte records, one entry covers about 40 keys. Because a read scans a whole block anyway, blocks can be compressed, which saves disk space and I/O bandwidth. It only works because the file is sorted. In a hash-ordered file, a missing key could be anywhere.`,
-      ex: `ClickHouse's primary index is sparse, with one entry per granule of 8,192 rows by default. Kafka keeps a sparse offset index per log segment (one entry every 4 KB of log by default). Every LevelDB/RocksDB SSTable ends with an index block holding one entry per data block.`,
+      def: `A sparse index is an in-memory index that holds <strong>only one key per block</strong> of a sorted file, with a block every few KB. A lookup finds the two indexed keys that bracket the target, then reads and scans that block. For example, "length" lies in the block starting at "lemon" (@4096) because the next starts at "lid" (@8192).`,
+      problem: `A hash index must keep every key in RAM. That doesn't scale to billions of keys.`,
+      why: `Memory scales with the number of blocks, not keys. With 4 KB blocks of 100-byte records, one entry covers about 40 keys. A read scans a whole block anyway, so the block can be compressed to save disk space and I/O bandwidth. This works only because the file is sorted. In a hash-ordered file, a missing key could be anywhere.`,
+      ex: `ClickHouse's primary index is sparse, with one entry per granule of 8,192 rows by default. Kafka keeps a sparse offset index per log segment, with one entry every 4 KB of log by default. Every LevelDB/RocksDB SSTable ends with an index block holding one entry per data block.`,
       section: "sstables-and-lsm-trees",
     },
     {
       id: "memtable",
       term: "Memtable",
-      def: `The in-memory, <strong>sorted</strong> structure that absorbs writes in an LSM engine: a skip list in LevelDB and RocksDB, or a balanced tree such as a red-black or AVL tree in the book's description. When it reaches a size threshold it is written out sequentially as an immutable SSTable and replaced by a fresh one. A WAL protects it against crashes.`,
-      problem: `Writes arrive in random key order, but SSTables must be sorted, and sorting in place on disk would require random writes.`,
-      why: `It turns random-order writes into sequential I/O. Inserting into a sorted in-memory structure is cheap. When it fills (a few MB in the book; RocksDB's default write buffer is 64 MB), it is frozen and flushed as one sequential SSTable write while a new memtable takes incoming writes. It is also the cheapest place to read recent data. RAM is lost in a crash, so every write is first appended to a write-ahead log (commit log), whose only job is to rebuild the memtable. It is discarded once that memtable has been flushed.`,
+      def: `A memtable is the in-memory, <strong>sorted</strong> structure that absorbs writes in an LSM engine. LevelDB and RocksDB use a skip list, while the book describes a balanced tree such as a red-black or AVL tree. At a size threshold, the memtable is sequentially written as an immutable SSTable and replaced by a fresh one. A WAL protects it from crashes.`,
+      problem: `Writes arrive in random key order, but SSTables must be sorted. Sorting in place on disk would require random writes.`,
+      why: `The memtable turns random-order writes into sequential I/O. Inserting into a sorted in-memory structure is cheap. In the book it fills at a few MB, and RocksDB's default write buffer is 64 MB. When it fills, it is frozen and flushed as one sequential SSTable write while a new memtable takes incoming writes. It is also the cheapest place to read recent data. RAM is lost in a crash, so every write is first appended to a write-ahead log (commit log). That log's only job is to rebuild the memtable, and it is discarded after the memtable is flushed.`,
       ex: `LevelDB and RocksDB use a skip list by default. Cassandra uses a concurrent skip list, and version 5.0 added trie-based memtables. HBase calls its memtable the MemStore. The term itself comes from Bigtable (2006).`,
       section: "sstables-and-lsm-trees",
     },
     {
       id: "lsm-tree",
       term: "LSM-tree (log-structured merge-tree)",
-      def: `A storage engine built from a <strong>memtable plus a set of SSTables</strong>. Writes go to a WAL and the memtable; full memtables are flushed as new SSTables; background <strong>compaction</strong> merges SSTables. A point read checks the memtable, then SSTables from newest to oldest, and in key-value engines such as LevelDB and RocksDB it stops at the first version found. A range scan opens an iterator on the memtable and on every SSTable whose key range overlaps, and merges them so that the newest version of each key wins.`,
-      problem: `How do you get sorted files on disk when writes arrive in random order, without doing random disk writes? Buffer and sort in memory, flush sequentially, merge in the background.`,
-      why: `Writes are sequential and cheap, which gives high write throughput. Data compresses well and is rewritten regularly, so there's little fragmentation. The costs: reads may touch several files (read amplification, which Bloom filters reduce for point lookups only); compaction rewrites data repeatedly (write amplification) and competes with foreground I/O, which shows up in tail latency; and range scans must merge every overlapping sorted run. <strong>Space amplification depends on the compaction strategy</strong>: about 1.1x for leveled in steady state, often 2x or more for size-tiered in the worst case. Cassandra differs from pure key-value LSMs: a row's cells can be spread across SSTables, so a read merges cells from every SSTable that may hold the partition and reconciles them by timestamp.`,
-      ex: `Patrick O'Neil et al. described the LSM-tree in 1996; Google's Bigtable (2006) coined memtable and SSTable. LevelDB (Google, 2011) and RocksDB (Facebook's LevelDB fork, open-sourced 2013, used in MyRocks, TiKV, Kafka Streams and Flink) are embeddable engines. Cassandra, ScyllaDB, HBase and CockroachDB's Pebble use the same design, and Lucene's segments follow the same pattern.`,
+      def: `An LSM-tree (log-structured merge-tree) is a storage engine built from a <strong>memtable plus a set of SSTables</strong>. Writes go to a WAL and the memtable, full memtables flush to new SSTables, and background <strong>compaction</strong> merges the SSTables. A point read checks the memtable, then SSTables from newest to oldest. In key-value engines such as LevelDB and RocksDB it stops at the first version found. A range scan merges the memtable and every SSTable whose key range overlaps, so the newest version of each key wins.`,
+      problem: `How do you create sorted files when writes arrive in random order, without doing random disk writes? Buffer and sort in memory, flush sequentially, then merge in the background.`,
+      why: `Writes are sequential and cheap, giving high write throughput. Data compresses well and is rewritten regularly, so there's little fragmentation. Reads may touch several files. This is read amplification, and Bloom filters reduce it for point lookups only. Compaction repeatedly rewrites data, causing write amplification. It also competes with foreground I/O, which shows up in tail latency. Range scans must merge every overlapping sorted run. <strong>Space amplification depends on the compaction strategy</strong>: about 1.1x for leveled in steady state, and often 2x or more for size-tiered in the worst case. Cassandra differs from pure key-value LSMs because a row's cells can be spread across SSTables. A read merges cells from every SSTable that may hold the partition, reconciling them by timestamp.`,
+      ex: `Patrick O'Neil et al. described the LSM-tree in 1996, and Google's Bigtable (2006) coined memtable and SSTable. LevelDB (Google, 2011) and RocksDB are embeddable engines. RocksDB is Facebook's LevelDB fork, open-sourced in 2013 and used in MyRocks, TiKV, Kafka Streams and Flink. Cassandra, ScyllaDB, HBase and CockroachDB's Pebble use the same design. Lucene's segments follow the same pattern.`,
       section: "sstables-and-lsm-trees",
     },
 
@@ -94,37 +94,37 @@ DDIA.registerChapter({
     {
       id: "bloom-filter",
       term: "Bloom filter",
-      def: `A compact probabilistic set: an <strong>m-bit array and k hash functions</strong>. Adding a key sets k bits; a query checks the same k bits. Any 0 means the key is <strong>definitely absent</strong>; all 1s mean "maybe present". False positives happen, <strong>false negatives never do</strong>. A standard Bloom filter can't delete keys, because clearing a bit could hide another key.`,
-      problem: `In an LSM-tree, looking up a key that doesn't exist means checking the memtable and then every SSTable: the worst-case read.`,
-      why: `About <strong>10 bits per key with k ≈ 7 gives roughly 1% false positives</strong> (exactly 1% needs ≈ 9.6 bits per key). With a filter per file, most SSTables that don't hold the key are ruled out without touching disk, and a false positive costs one wasted read, never a wrong answer. Each SSTable gets its own filter when it is written (flush or compaction), kept in RAM: 1 billion keys at 1% is about 1.2 GB. <strong>Tombstoned keys go into the filter too</strong>; otherwise a read would skip the file holding the tombstone and return an older, deleted value. Filters do nothing for range scans, apart from prefix filters when the range shares a key prefix.`,
-      ex: `Burton Bloom published the idea in 1970, and Bigtable used per-SSTable Bloom filters in 2006. LevelDB's documentation suggests 10 bits per key. Cassandra exposes <code>bloom_filter_fp_chance</code> per table. RocksDB and HBase keep a filter per file too, and RocksDB can optionally build prefix filters that help scans over one key prefix.`,
+      def: `A Bloom filter is a compact probabilistic set built from an <strong>m-bit array and k hash functions</strong>. Adding a key sets k bits, and a query checks those bits. Any 0 means <strong>definitely absent</strong>; all 1s mean "maybe present". False positives happen, but <strong>false negatives never do</strong>. A standard filter can't delete keys because clearing a bit could hide another key.`,
+      problem: `An LSM-tree lookup for a key that doesn't exist checks the memtable and then every SSTable. That is the worst-case read.`,
+      why: `About <strong>10 bits per key with k ≈ 7 gives roughly 1% false positives</strong>. Exactly 1% needs ≈ 9.6 bits per key. With a filter per file, most SSTables that don't hold the key are ruled out without touching disk. A false positive costs one wasted read, never a wrong answer. Each SSTable gets its own filter when written by a flush or compaction, and filters stay in RAM. 1 billion keys at 1% need about 1.2 GB. <strong>Tombstoned keys go into the filter too</strong>. Otherwise, a read would skip the file holding the tombstone and return an older, deleted value. Filters do nothing for range scans, except prefix filters when the range shares a key prefix.`,
+      ex: `Burton Bloom published the idea in 1970, and Bigtable used per-SSTable Bloom filters in 2006. LevelDB's documentation suggests 10 bits per key. Cassandra exposes <code>bloom_filter_fp_chance</code> per table. RocksDB and HBase also keep a filter per file. RocksDB can optionally build prefix filters that help scans over one key prefix.`,
       section: "bloom-filters-and-compaction",
     },
     {
       id: "compaction",
       term: "Compaction",
-      def: `The background process that <strong>merges SSTables (or segments) into new files</strong>, keeping only the newest version of each key and discarding overwritten values and, when it is safe, tombstones. The input files keep serving reads until the output is ready; then the new files atomically replace them.`,
-      problem: `Append-only storage accumulates overwritten values and tombstones forever; reads slow as files multiply and the disk fills.`,
-      why: `Compaction bounds how many files a read touches (read amplification) and how much dead data sits on disk (space amplification). It pays for that by rewriting data (write amplification), using disk bandwidth that foreground reads and writes also need, which shows up as p99 latency spikes. The strategy (<strong>size-tiered, leveled, time-window</strong>) sets the balance. A tombstone can be dropped only once no older copy of its key can exist below it, for example at the bottom level. If writes outpace compaction, debt builds up. The book notes that SSTable engines typically don't throttle writes; modern RocksDB does, slowing and then stopping writes (a "write stall") when L0 or pending compaction grows too large.`,
-      ex: `LevelDB and RocksDB use leveled compaction (RocksDB also offers "universal", a tiered variant). HBase runs minor and major compactions. Cassandra offers SizeTiered, Leveled and TimeWindow strategies and added the Unified Compaction Strategy in 5.0. Bitcask's merge and Kafka's log cleaner for compacted topics are the same idea applied to hash-indexed segments and message logs.`,
+      def: `Compaction is a background process that <strong>merges SSTables (or segments) into new files</strong>, keeping only each key's newest version and discarding overwritten values and, when safe, tombstones. Input files keep serving reads until the output is ready, then the new files atomically replace them.`,
+      problem: `Append-only storage accumulates overwritten values and tombstones forever. Reads slow as files multiply, and the disk fills.`,
+      why: `Compaction limits how many files a read touches, called read amplification. It also limits dead data on disk, called space amplification. The price is write amplification: compaction rewrites data using disk bandwidth that foreground reads and writes need. This causes p99 latency spikes. The strategy, <strong>size-tiered, leveled or time-window</strong>, sets the balance. A tombstone can be dropped only when no older copy of its key can exist below it, for example at the bottom level. If writes outpace compaction, debt builds up. The book notes that SSTable engines typically don't throttle writes. Modern RocksDB does: when L0 or pending compaction grows too large, it slows and then stops writes in a "write stall".`,
+      ex: `LevelDB and RocksDB use leveled compaction; RocksDB also offers "universal", a tiered variant. HBase runs minor and major compactions. Cassandra offers SizeTiered, Leveled and TimeWindow strategies, and added the Unified Compaction Strategy in 5.0. Bitcask's merge applies the same idea to hash-indexed segments. Kafka's log cleaner applies it to compacted message logs.`,
       section: "bloom-filters-and-compaction",
     },
     {
       id: "tombstone",
       term: "Tombstone",
-      def: `A <strong>deletion marker</strong> appended in place of erasing data. Reads that reach it return "not found"; compaction later drops the marker together with the older values it hides, once no older copy can remain (and, in replicated stores, after a grace period).`,
-      problem: `Append-only, immutable files can't erase a value in place, and without a marker an older copy in another file would reappear on reads.`,
-      why: `A delete is therefore a write that costs space and read time until compaction: a range scan over heavily deleted data must still step over every tombstone. In a replicated store the tombstone must also outlive the time replicas need to learn about the delete. Otherwise a replica that missed it can bring the value back during repair (Chapter 5).`,
-      ex: `Cassandra keeps tombstones for <code>gc_grace_seconds</code> (864,000 s, i.e. 10 days, by default), logs a warning when a query scans 1,000 of them and aborts it at 100,000. Discord (2017) described a channel where nearly all messages had been deleted: reads scanned millions of tombstones and caused long GC pauses, until Discord shortened the tombstone lifespan and changed its queries. In Kafka compacted topics, a record with a null value is the tombstone.`,
+      def: `A tombstone is a <strong>deletion marker</strong> appended instead of erasing data. Reads that reach it return "not found". Later, compaction drops the marker together with the older values it hides, once no older copy can remain (and, in replicated stores, after a grace period).`,
+      problem: `Append-only, immutable files can't erase a value in place. Without a marker, an older copy in another file would reappear on reads.`,
+      why: `A delete is therefore a write. It costs space and read time until compaction: a range scan over heavily deleted data still steps over every tombstone. In a replicated store, the tombstone must outlive the time replicas need to learn about the delete. Otherwise, a replica that missed it can resurrect the value during repair (Chapter 5).`,
+      ex: `Cassandra keeps tombstones for <code>gc_grace_seconds</code>, 864,000 s or 10 days by default. It warns when a query scans 1,000 tombstones and aborts the query at 100,000. Discord (2017) described a channel where nearly all messages had been deleted. Reads scanned millions of tombstones, causing long GC pauses, until Discord shortened the tombstone lifespan and changed its queries. In Kafka compacted topics, a record with a null value is the tombstone.`,
       section: "bloom-filters-and-compaction",
     },
     {
       id: "size-tiered-vs-leveled",
       term: "Size-tiered vs leveled compaction",
-      def: `<strong>Size-tiered</strong> compaction merges SSTables of similar size into larger ones: fewer rewrites, but more files per read and more space for duplicates. <strong>Leveled</strong> compaction keeps each level (L1, L2, ...) as one sorted run of small non-overlapping files, each level about 10x larger than the one above, and merges incrementally, one file into the overlapping files of the next level: about one file per level per read, less space, more rewriting. Freshly flushed files land in L0, where they may overlap.`,
-      problem: `Merging everything after every flush is too expensive; merging too lazily leaves reads checking many files and fills the disk with dead data.`,
-      why: `It's a choice of which amplification to pay. <strong>Size-tiered</strong>: lower write amplification, but a point read may check several overlapping runs per tier, space amplification is often 2x or more in the worst case, and a big merge temporarily needs free space about equal to its inputs. <strong>Leveled</strong>: a point read checks every L0 file whose range covers the key, then at most one file per deeper level, and steady-state space amplification is about 1.1x. But data is rewritten on its way down: in the worst case each level costs about the size ratio (~10), and totals of 10–30x are commonly reported. <strong>Time-window</strong> compaction suits append-only time series with TTLs, because whole expired files are dropped without rewriting.`,
-      ex: `LevelDB and RocksDB are leveled by default (RocksDB's <code>max_bytes_for_level_multiplier</code> is 10). HBase is size-tiered. Cassandra offers SizeTieredCompactionStrategy (long its default), LeveledCompactionStrategy, TimeWindowCompactionStrategy and, since 5.0, the Unified Compaction Strategy, which can behave like either.`,
+      def: `<strong>Size-tiered</strong> compaction merges similar-sized SSTables into larger ones: fewer rewrites, but more files per read and more space for duplicates. <strong>Leveled</strong> compaction keeps each level (L1, L2, ...) as one sorted run of small non-overlapping files, with each level about 10x larger than the one above. It merges incrementally, one file into the overlapping files of the next level: about one file per level per read, less space, more rewriting. Freshly flushed files land in L0, where they may overlap.`,
+      problem: `Merging everything after every flush is too expensive. Merging too lazily leaves reads checking many files and fills the disk with dead data.`,
+      why: `You choose which amplification to pay. <strong>Size-tiered</strong> has lower write amplification, but a point read may check several overlapping runs per tier. Space amplification is often 2x or more in the worst case. A big merge also temporarily needs free space about equal to its inputs. With <strong>leveled</strong>, a point read checks every L0 file whose range covers the key, then at most one file per deeper level. Steady-state space amplification is about 1.1x. But data is rewritten on its way down. In the worst case, each level costs about the size ratio (~10); totals of 10–30x are commonly reported. <strong>Time-window</strong> compaction suits append-only time series with TTLs because whole expired files are dropped without rewriting.`,
+      ex: `LevelDB and RocksDB are leveled by default, and RocksDB's <code>max_bytes_for_level_multiplier</code> is 10. HBase is size-tiered. Cassandra offers SizeTieredCompactionStrategy (long its default), LeveledCompactionStrategy and TimeWindowCompactionStrategy. Since 5.0, it also offers the Unified Compaction Strategy, which can behave like either.`,
       section: "bloom-filters-and-compaction",
     },
 
@@ -132,19 +132,19 @@ DDIA.registerChapter({
     {
       id: "b-tree",
       term: "B-tree",
-      def: `A balanced tree of <strong>fixed-size pages</strong>: traditionally 4 KB, 8 KB in PostgreSQL and SQL Server, 16 KB by default in InnoDB, 4 KB by default in SQLite. Pages refer to each other by page number. Internal pages hold keys and child references, each child covering a contiguous key range; leaf pages hold keys with their values or row references. A lookup reads one page per level from the root, and updates <strong>overwrite pages in place</strong>. Most databases implement the <strong>B+tree</strong> variant, which keeps values only in the leaves and links each leaf to its siblings for range scans.`,
-      problem: `We need an on-disk sorted index with point and range lookups in a small, predictable number of disk reads, for data far larger than RAM, that also supports updates.`,
-      why: `With a <strong>branching factor of several hundred</strong>, 3–4 levels cover almost any database. Four levels of 4 KB pages with 500 children each address up to 256 TB. The upper levels stay cached, so a lookup typically costs 1–2 real disk reads, and latency is predictable because no background merge competes for the disk. One structure serves equality, ranges, prefixes and ORDER BY, and each key lives in exactly one place, which makes range locks easy (Chapter 7). The costs: each change rewrites a whole page plus a WAL record; splits leave pages partly empty (about 69% full on average under random inserts); and overwriting in place needs a WAL plus latches.`,
-      ex: `Rudolf Bayer and Edward McCreight introduced B-trees in 1970 (published 1972), and Douglas Comer's 1979 survey already called them ubiquitous. PostgreSQL's nbtree (a Lehman–Yao B-link tree with 8 KB pages), InnoDB's clustered tables (16 KB pages), SQL Server, Oracle and MongoDB's WiredTiger engine all use B+tree variants. SQLite uses B+trees for tables and plain B-trees for indexes.`,
+      def: `A B-tree is a balanced tree of <strong>fixed-size pages</strong>: traditionally 4 KB, 8 KB in PostgreSQL and SQL Server, 16 KB by default in InnoDB, and 4 KB by default in SQLite. Pages refer to each other by page number. Internal pages hold keys and child references, with each child covering a contiguous key range. Leaf pages hold keys with values or row references. A lookup reads one page per level from the root, and updates <strong>overwrite pages in place</strong>. Most databases use the <strong>B+tree</strong> variant: values live only in the leaves, and sibling leaves are linked for range scans.`,
+      problem: `We need a sorted on-disk index for data far larger than RAM. It must support updates and answer point and range lookups with a small, predictable number of disk reads.`,
+      why: `With a <strong>branching factor of several hundred</strong>, 3–4 levels cover almost any database. Four levels of 4 KB pages with 500 children each address up to 256 TB. Upper levels stay cached, so a lookup typically costs 1–2 real disk reads. Latency is predictable because no background merge competes for the disk. One structure serves equality, ranges, prefixes and ORDER BY. Each key lives in exactly one place, which makes range locks easy (Chapter 7). The costs are real: each change rewrites a whole page plus a WAL record. Splits leave pages partly empty, about 69% full on average under random inserts. Overwriting in place needs a WAL plus latches.`,
+      ex: `Rudolf Bayer and Edward McCreight introduced B-trees in 1970, publishing in 1972. Douglas Comer's 1979 survey already called them ubiquitous. PostgreSQL's nbtree, InnoDB's clustered tables, SQL Server, Oracle and MongoDB's WiredTiger engine all use B+tree variants. PostgreSQL's nbtree is a Lehman–Yao B-link tree with 8 KB pages, and InnoDB's clustered tables use 16 KB pages. SQLite uses B+trees for tables and plain B-trees for indexes.`,
       section: "b-trees",
     },
     {
       id: "page-split",
       term: "Page split and branching factor",
-      def: `When a B-tree page has no room for a new key, it <strong>splits</strong> into two roughly half-full pages and adds a separator key to the parent, which may split in turn, all the way up to the root. A root split is the only way the tree grows taller. The <strong>branching factor</strong> (child pointers per page, usually several hundred) keeps trees 3–4 levels deep. In a B+tree, a leaf split <em>copies</em> the right leaf's first key into the parent, while an internal split <em>moves</em> its middle key up.`,
-      problem: `Fixed-size pages fill up, and the tree must grow without becoming unbalanced so that every lookup stays at a few page reads.`,
-      why: `Splits keep every leaf at the same depth, so lookups stay cheap however the data grows. But one logical insert can rewrite three or more pages (old leaf, new leaf, parent, sometimes up to the root), which is why the WAL exists, and split pages are left partly empty. <strong>Insert order matters</strong>. Sequential keys always split the rightmost leaf and leave nearly full pages behind (InnoDB: about 15/16 full). Random keys such as UUIDv4 split pages all over the tree, leave them between 1/2 and 15/16 full, and spread writes over the whole index. Shorter separator keys (key abbreviation) raise the branching factor.`,
-      ex: `Random vs sequential primary keys in MySQL InnoDB is the classic case. RFC 9562 (2024) standardized UUIDv7, whose leading timestamp bits make new ids roughly time-ordered, partly for index locality. PostgreSQL B-tree indexes have a <code>fillfactor</code> (default 90%) that leaves room in each leaf for later inserts.`,
+      def: `When a B-tree page lacks room for a new key, it <strong>splits</strong> into two roughly half-full pages and adds a separator key to its parent. The parent may split too, up to the root; a root split is the only way the tree grows taller. The <strong>branching factor</strong>, meaning child pointers per page, is usually several hundred and keeps trees 3–4 levels deep. In a B+tree, a leaf split <em>copies</em> the right leaf's first key into the parent, while an internal split <em>moves</em> its middle key up.`,
+      problem: `Fixed-size pages fill up. The tree must grow without becoming unbalanced, so every lookup still needs only a few page reads.`,
+      why: `Splits keep every leaf at the same depth, so lookups stay cheap as data grows. But one logical insert can rewrite three or more pages: the old leaf, new leaf, parent, and sometimes pages up to the root. That is why the WAL exists. Split pages are also left partly empty. <strong>Insert order matters</strong>. Sequential keys always split the rightmost leaf and leave nearly full pages behind, about 15/16 full in InnoDB. Random keys such as UUIDv4 split pages throughout the tree. Pages end up between 1/2 and 15/16 full, and writes spread over the whole index. Shorter separator keys, called key abbreviation, raise the branching factor.`,
+      ex: `Random versus sequential primary keys in MySQL InnoDB is the classic case. RFC 9562 (2024) standardized UUIDv7. Its leading timestamp bits make new ids roughly time-ordered, partly to improve index locality. PostgreSQL B-tree indexes have a <code>fillfactor</code>, defaulting to 90%, that leaves room in each leaf for later inserts.`,
       section: "b-trees",
     },
 
@@ -152,28 +152,28 @@ DDIA.registerChapter({
     {
       id: "write-ahead-log-redo-log",
       term: "Write-ahead log (WAL) / redo log",
-      def: `An append-only file to which every page modification is written <strong>before</strong> it is applied to the pages themselves. The rule has two halves. <strong>Log before data</strong>: no page may reach disk before the log record describing its change. <strong>Commit after log</strong>: a transaction is acknowledged only once its commit record is durable (fsynced). After a crash, the database replays (redoes) the log from the last checkpoint.`,
-      problem: `One B-tree insert can overwrite several pages; a crash between those writes corrupts the tree (orphan pages, lost keys), and the lost keys can be old, long-committed data.`,
-      why: `It makes multi-page updates, such as a split that touches the old leaf, a new leaf and the parent, all-or-nothing, and it lets dirty pages be flushed lazily in any order. Each log record has a <strong>log sequence number (LSN)</strong>, and each page stores the LSN of the last change applied to it, so redo skips changes a page already has. That makes redo idempotent, so a crash during recovery is harmless. <strong>Checkpoints</strong> bound recovery time and let old log be recycled; <strong>group commit</strong> amortizes one fsync over many transactions. Torn pages need extra protection (full page images or a doublewrite buffer). The same log also serves replication (Chapter 5) and change data capture (Chapter 11).`,
-      ex: `PostgreSQL's WAL feeds crash recovery, streaming replication and point-in-time recovery. InnoDB pairs a redo log with a doublewrite buffer. SQLite offers a rollback journal or, since 3.7.0 (2010), WAL mode. LSM engines use one too: RocksDB's WAL and Cassandra's commit log exist only to rebuild the memtable. ARIES (IBM, 1992) is the classic recovery algorithm: redo history, then undo uncommitted transactions (Chapter 7). PostgreSQL's 2018 "fsyncgate" showed that durability also depends on fsync telling the truth.`,
+      def: `A write-ahead log is an append-only file that records every page modification <strong>before</strong> the pages themselves change. The rule has two halves. <strong>Log before data</strong> means no page may reach disk before the log record describing its change. <strong>Commit after log</strong> means a transaction is acknowledged only after its commit record is durable (fsynced). After a crash, the database replays, or redoes, the log from the last checkpoint.`,
+      problem: `One B-tree insert can overwrite several pages. A crash between those writes corrupts the tree, leaving orphan pages or lost keys. The lost keys can be old, long-committed data.`,
+      why: `The WAL makes multi-page updates all-or-nothing, such as a split touching the old leaf, new leaf and parent. Dirty pages can then be flushed lazily in any order. Each log record has a <strong>log sequence number (LSN)</strong>. Each page stores the LSN of its last applied change, so redo skips changes the page already has. Redo is therefore idempotent, meaning replaying a record twice does no harm, so a crash during recovery is harmless. <strong>Checkpoints</strong> bound recovery time and let old log be recycled. <strong>Group commit</strong> shares one fsync across many transactions. Torn pages need extra protection through full page images or a doublewrite buffer. The same log also serves replication (Chapter 5) and change data capture (Chapter 11).`,
+      ex: `PostgreSQL's WAL feeds crash recovery, streaming replication and point-in-time recovery. InnoDB pairs a redo log with a doublewrite buffer. SQLite offers a rollback journal or, since 3.7.0 (2010), WAL mode. LSM engines use one too: RocksDB's WAL and Cassandra's commit log exist only to rebuild the memtable. ARIES (IBM, 1992) is the classic recovery algorithm. It redoes history, then undoes uncommitted transactions (Chapter 7). PostgreSQL's 2018 "fsyncgate" showed that durability also depends on fsync telling the truth.`,
       section: "write-ahead-log",
     },
     {
       id: "torn-page",
       term: "Torn page",
-      def: `A page write interrupted by power loss, leaving part of the page new and part old. Database pages (8–16 KB) are larger than the 512 B–4 KB units the hardware writes atomically. Engines defend against this with full page images in the WAL (PostgreSQL <code>full_page_writes</code>) or a doublewrite buffer (InnoDB), and detect it with page checksums.`,
-      problem: `Redo records describe changes to an intact page; a half-written page can't be repaired from a small delta.`,
-      why: `Checksums alone only <em>detect</em> the damage. To repair it, the engine needs an intact copy of the page from somewhere, then replays the log on top of that copy. That copy costs extra writes: in PostgreSQL, WAL volume spikes right after each checkpoint because the first change to every page logs the whole page.`,
-      ex: `PostgreSQL's <code>full_page_writes</code> (on by default) logs a full image of each page the first time it changes after a checkpoint; its documentation notes it may be safe to turn off on file systems that prevent partial page writes, such as ZFS. InnoDB writes each page to the doublewrite area first, then to its real location, and during recovery restores a torn page from the intact copy.`,
+      def: `A torn page is a page write interrupted by power loss, leaving part new and part old. Database pages are 8–16 KB, larger than the 512 B–4 KB units that hardware writes atomically. Engines detect torn pages with page checksums. They defend against them with full page images in the WAL (PostgreSQL <code>full_page_writes</code>) or a doublewrite buffer (InnoDB).`,
+      problem: `Redo records describe changes to an intact page. A small delta can't repair a half-written page.`,
+      why: `Checksums alone only <em>detect</em> the damage. Repair needs an intact copy of the page, followed by log replay on top of that copy. The copy costs extra writes. In PostgreSQL, WAL volume spikes right after each checkpoint because the first change to every page logs the whole page.`,
+      ex: `PostgreSQL's <code>full_page_writes</code> is on by default. It logs a full image of each page the first time it changes after a checkpoint. The documentation says it may be safe to turn off on file systems that prevent partial page writes, such as ZFS. InnoDB writes each page to the doublewrite area first, then to its real location. During recovery, it restores a torn page from the intact copy.`,
       section: "write-ahead-log",
     },
     {
       id: "copy-on-write-btree",
       term: "Copy-on-write B-tree",
-      def: `Instead of overwriting a page, write the modified page to a new location, write new copies of its ancestors up to the root, then <strong>atomically switch the root pointer</strong>. The old root still describes a complete, consistent tree.`,
-      problem: `Overwriting pages in place needs a WAL for crash safety and latches to keep readers from seeing half-modified pages; never overwriting avoids both.`,
-      why: `A crash leaves either the old root or the new one, both consistent, so there's no redo log and no torn-page problem. Readers keep using the root they started with, so they get consistent snapshots without blocking the writer (snapshot isolation, Chapter 7). The costs: every change rewrites the whole path from leaf to root, freed pages need garbage collection, and designs such as LMDB allow only one writer at a time.`,
-      ex: `LMDB (used by OpenLDAP) is a copy-on-write B+tree with no WAL and no recovery step. The btrfs file system (named after the B-tree) uses copy-on-write B-trees. CouchDB's append-only B-tree file is another variant and needs periodic compaction to reclaim the old pages.`,
+      def: `A copy-on-write B-tree writes each modified page to a new location, writes new copies of its ancestors up to the root, then <strong>atomically switches the root pointer</strong>. The old root still describes a complete, consistent tree.`,
+      problem: `Overwriting pages in place needs a WAL for crash safety. It also needs latches to keep readers from seeing half-modified pages. Never overwriting avoids both.`,
+      why: `A crash leaves either the old or new root, both consistent, so there's no redo log or torn-page problem. Readers keep using their starting root. They get consistent snapshots without blocking the writer: snapshot isolation (Chapter 7). The costs are that every change rewrites the whole path from leaf to root, and freed pages need garbage collection. Designs such as LMDB also allow only one writer at a time.`,
+      ex: `LMDB, used by OpenLDAP, is a copy-on-write B+tree with no WAL and no recovery step. The btrfs file system, named after the B-tree, uses copy-on-write B-trees. CouchDB's append-only B-tree file is another variant. It needs periodic compaction to reclaim old pages.`,
       section: "write-ahead-log",
     },
 
@@ -181,10 +181,10 @@ DDIA.registerChapter({
     {
       id: "write-amplification",
       term: "Write, read and space amplification",
-      def: `<strong>Write amplification</strong>: bytes written to disk per byte the application wrote, over the data's lifetime. <strong>Read amplification</strong>: disk reads (or bytes read) per query. <strong>Space amplification</strong>: bytes on disk per byte of live data. Storage engines trade these against each other.`,
-      problem: `"LSM is faster for writes" is too vague to choose or tune an engine; you need to know what each design actually costs in disk bandwidth, SSD wear and space.`,
-      why: `In write-heavy systems disk write bandwidth is the bottleneck, and SSDs survive only a finite number of program/erase cycles, so write amplification sets both throughput and hardware lifetime. Illustrative orders of magnitude: a B-tree that rewrites a 16 KB page to change one 100-byte row writes about 164x the logical data in the worst case (one update per page flush), about 165x with the WAL; a leveled LSM commonly writes each byte 10–30 times through compaction; size-tiered writes less but stores more. Caching, batching and configuration move these numbers a lot, so measure your own workload. The <strong>RUM conjecture</strong> (Athanassoulis et al., 2016) says an access method can optimize at most two of read overhead, update overhead and memory (space) overhead.`,
-      ex: `RocksDB reports write amplification per level in its compaction statistics. Facebook moved its main MySQL user database (UDB) from compressed InnoDB to MyRocks, and its engineers reported roughly half the storage and lower write amplification. WiscKey (FAST 2016) keeps large values in a separate log so compaction moves only keys; RocksDB BlobDB, TiKV's Titan and Dgraph's Badger use the same idea.`,
+      def: `<strong>Write amplification</strong> is the bytes written to disk per byte the application wrote, over the data's lifetime. <strong>Read amplification</strong> is the disk reads (or bytes read) per query. <strong>Space amplification</strong> is the bytes on disk per byte of live data. Storage engines trade these three against each other.`,
+      problem: `"LSM is faster for writes" is too vague for choosing or tuning an engine. You need each design's actual cost in disk bandwidth, SSD wear and space.`,
+      why: `In write-heavy systems, disk write bandwidth is the bottleneck. SSDs also survive only a finite number of program/erase cycles. That means write amplification sets both throughput and hardware lifetime. Consider these illustrative orders of magnitude. A B-tree rewriting a 16 KB page to change one 100-byte row writes about 164x the logical data in the worst case: one update per page flush. With the WAL, that is about 165x. A leveled LSM commonly writes each byte 10–30 times through compaction. Size-tiered writes less but stores more. Caching, batching and configuration change these numbers a lot, so measure your own workload. The <strong>RUM conjecture</strong> (Athanassoulis et al., 2016) says an access method can optimize at most two of read overhead, update overhead and memory (space) overhead.`,
+      ex: `RocksDB reports write amplification per level in its compaction statistics. Facebook moved its main MySQL user database (UDB) from compressed InnoDB to MyRocks. Its engineers reported roughly half the storage and lower write amplification. WiscKey (FAST 2016) keeps large values in a separate log, so compaction moves only keys. RocksDB BlobDB, TiKV's Titan and Dgraph's Badger use the same idea.`,
       section: "lsm-vs-btree",
     },
 
@@ -192,55 +192,55 @@ DDIA.registerChapter({
     {
       id: "heap-file",
       term: "Heap file",
-      def: `Table storage in which rows live <strong>in no particular order</strong>, and every index points to a row's location (page and slot). Several indexes share one copy of each row, but a row that moves requires updating every index or leaving a forwarding pointer.`,
+      def: `A heap file stores table rows <strong>in no particular order</strong>, and every index points to a row's location by page and slot. Several indexes share one copy of each row, but moving a row requires updating every index or leaving a forwarding pointer.`,
       problem: `With several indexes, storing the full row in each would duplicate data and multiply write costs.`,
-      why: `Each index stores only a small pointer, so adding indexes doesn't duplicate rows. The catch is moves: a row that grows beyond its slot has to relocate, and then every index needs fixing or the old slot needs a forwarding pointer. Every index hit also costs one more random read into the heap, unless the index covers the query.`,
-      ex: `PostgreSQL tables are heaps, and its indexes point to tuple ids (<code>ctid</code>). PostgreSQL's MVCC never updates a row in place: every UPDATE writes a new row version, usually at a new ctid, so every index normally gets a new entry. The exception is a HOT (heap-only tuple) update, where no indexed column changed and the same page has room. That write amplification was central to Uber's 2016 post on moving from PostgreSQL to MySQL. SQL Server tables without a clustered index are also heaps and use forwarding pointers when rows move.`,
+      why: `Each index stores only a small pointer, so adding indexes doesn't duplicate rows. The catch is moves. A row that outgrows its slot must relocate, so every index needs fixing or the old slot needs a forwarding pointer. Every index hit also costs one more random read into the heap, unless the index covers the query.`,
+      ex: `PostgreSQL tables are heaps, and its indexes point to tuple ids (<code>ctid</code>). PostgreSQL's MVCC never updates a row in place. Every UPDATE writes a new row version, usually at a new ctid, so every index normally gets a new entry. The exception is a HOT (heap-only tuple) update, where no indexed column changed and the same page has room. That write amplification was central to Uber's 2016 post on moving from PostgreSQL to MySQL. SQL Server tables without a clustered index are also heaps. They use forwarding pointers when rows move.`,
       section: "other-indexes",
     },
     {
       id: "clustered-vs-secondary-index",
       term: "Clustered vs secondary index",
-      def: `Two independent questions. <strong>Which key?</strong> A <em>primary</em> index is on the primary key (unique, one per table); a <em>secondary</em> index is on any other column(s), and its keys need not be unique. <strong>Where does the row live?</strong> In a heap-file design every index holds a pointer to the row's location. In a <em>clustered</em> index the row itself is stored in the index's leaves, so the table <em>is</em> the index. A table has at most one clustered index, and its secondary indexes then refer to rows by the clustering key, not by a location.`,
-      problem: `Pointing from an index into a heap file costs an extra read per index hit; storing the row inside the index removes that hop but makes secondary indexes heavier.`,
-      why: `Clustering makes primary-key lookups and range scans a single tree descent that ends at the row. Secondary indexes stay valid when rows move, because they store the key rather than a location. The price: a secondary lookup takes <strong>two B-tree descents</strong> (secondary index to primary key, then the clustered index), and a wide primary key bloats every secondary index. Covering indexes (INCLUDE) remove the second hop for hot queries.`,
-      ex: `InnoDB clusters every table on its primary key (or on the first UNIQUE NOT NULL index, or else on a hidden 6-byte row id), and its secondary indexes store the primary-key value, not a row id. In PostgreSQL every table is a heap and all indexes, the primary key's included, point to tuple ids; its <code>CLUSTER</code> command reorders the heap once but doesn't maintain the order. SQL Server lets you choose one clustered index per table.`,
+      def: `Indexes differ in two independent ways. <strong>Which key?</strong> A <em>primary</em> index uses the unique primary key, one per table; a <em>secondary</em> index uses any other column(s), and its keys need not be unique. <strong>Where does the row live?</strong> With heap files, every index points to the row's location. In a <em>clustered</em> index, the index leaves store the row itself, so the table <em>is</em> the index. A table has at most one clustered index. Its secondary indexes then use the clustering key, not a location, to find rows.`,
+      problem: `Pointing from an index into a heap file costs an extra read per index hit. Storing the row inside the index removes that hop but makes secondary indexes heavier.`,
+      why: `Clustering makes primary-key lookups and range scans one tree descent ending at the row. Secondary indexes stay valid when rows move because they store the key rather than a location. The price is <strong>two B-tree descents</strong> for a secondary lookup: first the secondary index to the primary key, then the clustered index. A wide primary key also bloats every secondary index. Covering indexes (INCLUDE) remove the second hop for hot queries.`,
+      ex: `InnoDB clusters every table on its primary key, or on the first UNIQUE NOT NULL index, or else on a hidden 6-byte row id. Its secondary indexes store the primary-key value, not a row id. In PostgreSQL, every table is a heap. All indexes point to tuple ids, including the primary key's index. Its <code>CLUSTER</code> command reorders the heap once but doesn't maintain that order. SQL Server lets you choose one clustered index per table.`,
       section: "other-indexes",
     },
     {
       id: "covering-index",
       term: "Covering index",
-      def: `An index that also stores some <strong>non-key columns</strong> (e.g. PostgreSQL or SQL Server <code>INCLUDE</code>), so queries that need only those columns are answered from the index alone: an <strong>index-only scan</strong>.`,
+      def: `A covering index also stores some <strong>non-key columns</strong> (for example with <code>INCLUDE</code> in PostgreSQL or SQL Server). A query that needs only those columns is answered from the index alone, which is called an <strong>index-only scan</strong>.`,
       problem: `Otherwise every secondary-index hit costs an extra random read into the heap file or clustered index.`,
-      why: `It sits between a pure pointer index and a clustered index. Hot queries skip the extra hop, at the cost of more storage and more write work, since the copied columns must stay transactionally consistent with the table. In PostgreSQL, index-only scans also depend on the visibility map: rows on pages changed since the last VACUUM still need a heap check.`,
-      ex: `SQL Server has had included columns since 2005; PostgreSQL added index-only scans in 9.2 (2012) and <code>CREATE INDEX ... INCLUDE</code> in 11 (2018). <code>CREATE INDEX ON orders (customer_id) INCLUDE (status, total)</code> lists a customer's orders with status and total without touching the table. Every InnoDB secondary index implicitly carries the primary-key columns, so queries needing only those are already covered.`,
+      why: `It sits between a pure pointer index and a clustered index. Hot queries skip the extra hop. The cost is more storage and write work because the copied columns must stay transactionally consistent with the table. In PostgreSQL, index-only scans also depend on the visibility map. Rows on pages changed since the last VACUUM still need a heap check.`,
+      ex: `SQL Server has had included columns since 2005. PostgreSQL added index-only scans in 9.2 (2012) and <code>CREATE INDEX ... INCLUDE</code> in 11 (2018). <code>CREATE INDEX ON orders (customer_id) INCLUDE (status, total)</code> lists a customer's orders with status and total without touching the table. Every InnoDB secondary index implicitly carries the primary-key columns. Queries needing only those columns are already covered.`,
       section: "other-indexes",
     },
     {
       id: "multi-dimensional-index",
       term: "Concatenated and multi-dimensional indexes",
-      def: `A <strong>concatenated</strong> index sorts by (col1, col2, ...) like a phone book: fast for a leading prefix of the columns, useless for a later column alone. Queries that constrain several dimensions at once (latitude AND longitude ranges) need a <strong>space-filling curve</strong> (geohash, Z-order, Hilbert/S2) over a 1-D index, or a <strong>spatial index</strong> such as an R-tree.`,
-      problem: `A 1-D sorted index can range-scan only one dimension at a time: a map rectangle becomes a stripe across the whole planet that must be filtered.`,
-      why: `The leftmost-prefix rule decides which queries a composite index can serve: put equality columns first, then the range or sort column. Some engines can <em>skip-scan</em> when the leading column has few distinct values (Oracle, MySQL 8.0.13+, PostgreSQL 18+), but that's a fallback, not a design. For real multi-dimensional ranges, a space-filling curve maps nearby points to mostly nearby keys: an aligned box becomes one key range, a misaligned one a few. Points just across a cell boundary can get very different codes, so a search must include neighboring cells. R-trees index bounding boxes directly.`,
-      ex: `PostGIS builds R-trees on PostgreSQL's GiST framework. Redis GEO stores each point's geohash as its score in a sorted set. Google's S2 library uses a Hilbert curve over the faces of a cube projected onto the sphere, and Uber open-sourced H3, a hexagonal hierarchical grid, in 2018. Other multi-dimensional queries: (date, temperature) ranges over weather data, or RGB color ranges.`,
+      def: `A <strong>concatenated</strong> index sorts by (col1, col2, ...) like a phone book: fast for a leading column prefix, but useless for a later column alone. Some queries constrain several dimensions at once, such as latitude AND longitude ranges. They need a <strong>space-filling curve</strong> (geohash, Z-order, Hilbert/S2) over a 1-D index, or a <strong>spatial index</strong> such as an R-tree.`,
+      problem: `A 1-D sorted index can range-scan only one dimension at a time. A map rectangle becomes a stripe across the whole planet that must be filtered.`,
+      why: `The leftmost-prefix rule decides which queries a composite index can serve. Put equality columns first, then the range or sort column. Some engines can <em>skip-scan</em> when the leading column has few distinct values: Oracle, MySQL 8.0.13+ and PostgreSQL 18+. That's a fallback, not a design. For real multi-dimensional ranges, a space-filling curve maps nearby points to mostly nearby keys. An aligned box becomes one key range; a misaligned box becomes a few. Points just across a cell boundary can get very different codes, so a search must include neighboring cells. R-trees index bounding boxes directly.`,
+      ex: `PostGIS builds R-trees on PostgreSQL's GiST framework. Redis GEO stores each point's geohash as its score in a sorted set. Google's S2 library uses a Hilbert curve over the faces of a cube projected onto the sphere. Uber open-sourced H3, a hexagonal hierarchical grid, in 2018. Other multi-dimensional queries include (date, temperature) ranges over weather data, or RGB color ranges.`,
       section: "other-indexes",
     },
     {
       id: "full-text-fuzzy-index",
       term: "Full-text and fuzzy indexes",
-      def: `Indexes for approximate matching. <strong>Inverted indexes</strong> map terms to posting lists of documents. Lucene keeps its term dictionary in sorted, SSTable-like files with an in-memory finite-state transducer (FST) as its term index, and can find all terms within an edit distance using <strong>Levenshtein automata</strong>. Vector indexes (HNSW, IVF) extend the idea to similarity search over embeddings.`,
+      def: `These indexes support approximate matching. <strong>Inverted indexes</strong> map terms to posting lists of documents. Lucene stores its term dictionary in sorted, SSTable-like files, with an in-memory finite-state transducer (FST) as the term index. Lucene also uses <strong>Levenshtein automata</strong> to find all terms within an edit distance of a given word. Vector indexes (HNSW, IVF) extend the idea to similarity search over embeddings.`,
       problem: `Exact-key indexes can't find misspellings, synonyms, grammatical variants or "similar" items.`,
-      why: `Text is analyzed into terms (tokenized, lowercased, stemmed, with synonyms added). Each term maps to a sorted postings list of document ids, and a query intersects or unions postings lists. Because the term dictionary is sorted, an automaton can walk it to find every term within edit distance 1 or 2 of a typo without testing each term. Lucene's index is log-structured: immutable segments merged in the background. Vector indexes trade exactness for speed in the same spirit: approximate nearest neighbors, tuned by recall.`,
-      ex: `Lucene 4.0 (2012) introduced finite-state transducers for its term index and a Levenshtein-automaton FuzzyQuery, making fuzzy matching far faster than enumerating terms. Elasticsearch, OpenSearch and Solr build on Lucene. PostgreSQL offers GIN indexes for full-text search and <code>pg_trgm</code> for trigram similarity. pgvector added HNSW indexes in 0.5.0 (2023) alongside IVFFlat.`,
+      why: `Text is analyzed into terms: tokenized, lowercased, stemmed, and expanded with synonyms. Each term maps to a sorted postings list of document ids. A query intersects or unions these lists. Because the term dictionary is sorted, an automaton can walk it to find every term within edit distance 1 or 2 of a typo, without testing each term. Lucene's index is log-structured: immutable segments merged in the background. Vector indexes similarly trade exactness for speed through approximate nearest neighbors, tuned by recall.`,
+      ex: `Lucene 4.0 (2012) introduced finite-state transducers for its term index and a Levenshtein-automaton FuzzyQuery. Fuzzy matching became far faster than enumerating terms. Elasticsearch, OpenSearch and Solr build on Lucene. PostgreSQL offers GIN indexes for full-text search and <code>pg_trgm</code> for trigram similarity. pgvector added HNSW indexes in 0.5.0 (2023) alongside IVFFlat.`,
       section: "other-indexes",
     },
     {
       id: "in-memory-database",
       term: "In-memory database",
-      def: `A database whose primary copy of the data lives <strong>in RAM</strong>. Durability, if any, comes from an append-only log, snapshots, battery-backed RAM or replication. Its speed comes mainly from <strong>not encoding data structures into a disk format</strong>, not from avoiding disk reads, which the OS page cache already avoids.`,
+      def: `An in-memory database keeps its primary copy of the data <strong>in RAM</strong>. Durability, if any, comes from an append-only log, snapshots, battery-backed RAM or replication. Its speed mainly comes from <strong>not encoding data structures into a disk format</strong>, rather than avoiding disk reads, which the OS page cache already avoids.`,
       problem: `Disk-oriented engines pay for buffer management, page layouts and serialization even when the whole dataset fits in memory.`,
-      why: `Counterintuitively, skipping disk reads isn't the main win: a disk-based engine with enough RAM serves hot pages from its buffer pool or the page cache anyway. The gains come from dropping page layouts, buffer-pool management and page latches, often plus single-threaded or per-partition execution that avoids most locking. In-memory storage also makes data models practical that are awkward on disk, such as sorted sets and priority queues. The costs: RAM per GB, restarts that take longer as the dataset grows (reload from snapshot plus log, or from a replica), and durability that is only as good as the log and snapshot policy. Anti-caching evicts cold records to disk to go beyond RAM.`,
-      ex: `Memcached is a cache only: losing data on restart is acceptable. Redis persists through RDB snapshots and an append-only file; with AOF on, the default <code>appendfsync everysec</code> can lose about a second of writes in a crash. VoltDB, SingleStore (formerly MemSQL), Oracle TimesTen and RAMCloud are durable in-memory databases. The book expected non-volatile memory to reshape storage engines, but Intel announced in 2022 that it was winding down Optane, so that future hasn't reached mainstream hardware.`,
+      why: `Counterintuitively, skipping disk reads isn't the main win. A disk-based engine with enough RAM serves hot pages from its buffer pool or the page cache anyway. The gains come from dropping page layouts, buffer-pool management and page latches. Single-threaded or per-partition execution often avoids most locking too. In-memory storage also makes data models practical that are awkward on disk, such as sorted sets and priority queues. Costs include the price of RAM per GB and durability that is only as good as the log and snapshot policy. Restarts take longer as the dataset grows because they reload a snapshot plus log, or load from a replica. Anti-caching evicts cold records to disk to go beyond RAM.`,
+      ex: `Memcached is a cache only: losing data on restart is acceptable. Redis persists through RDB snapshots and an append-only file. With AOF on, the default <code>appendfsync everysec</code> can lose about a second of writes in a crash. VoltDB, SingleStore (formerly MemSQL), Oracle TimesTen and RAMCloud are durable in-memory databases. The book expected non-volatile memory to reshape storage engines. But Intel announced in 2022 that it was winding down Optane, so that future hasn't reached mainstream hardware.`,
       section: "other-indexes",
     },
 
@@ -248,37 +248,37 @@ DDIA.registerChapter({
     {
       id: "oltp-vs-olap",
       term: "OLTP vs OLAP",
-      def: `<strong>OLTP</strong> (online transaction processing): many small queries that read or write a few records by key, issued by end users through an application and needing low latency; the data is the <em>current state</em>. <strong>OLAP</strong> (online analytic processing): fewer, bigger queries that scan millions to billions of records and aggregate a few columns, issued by analysts and BI tools; the data is a <em>history of events</em>. "Transaction" here just means low-latency reads and writes, not necessarily ACID.`,
-      problem: `One database tuned for small keyed transactions struggles when analysts scan years of history, and the reverse.`,
-      why: `The bottlenecks are opposite. OLTP is bound by <strong>disk seek time</strong>: indexes find a few rows quickly. OLAP is bound by <strong>disk bandwidth</strong>: indexes don't help when most rows must be read anyway, but reading fewer bytes per row does. So the storage engines diverge: row-oriented B-trees or LSM-trees for OLTP; column-oriented, compressed storage for OLAP, usually in separate systems.`,
-      ex: `OLTP: a checkout that reads one cart and writes one order in PostgreSQL, MySQL or DynamoDB. OLAP: "revenue per store per month for the last two years" in BigQuery, Snowflake, Redshift or ClickHouse. HTAP systems (TiDB with TiFlash columnar replicas, SQL Server columnstore indexes, SingleStore) try to serve both.`,
+      def: `<strong>OLTP</strong> (online transaction processing) handles many small, low-latency queries that read or write a few records by key. End users issue them through an application, and the data is the <em>current state</em>. <strong>OLAP</strong> (online analytic processing) runs fewer, bigger queries that scan millions to billions of records and aggregate a few columns. Analysts and BI tools issue them over a <em>history of events</em>. "Transaction" here means low-latency reads and writes, not necessarily ACID.`,
+      problem: `A database tuned for small keyed transactions struggles when analysts scan years of history. The reverse is also true.`,
+      why: `The bottlenecks are opposite. OLTP is bound by <strong>disk seek time</strong>: indexes find a few rows quickly. OLAP is bound by <strong>disk bandwidth</strong>. Indexes don't help when most rows must be read anyway, but reading fewer bytes per row does. So the storage engines diverge. OLTP uses row-oriented B-trees or LSM-trees. OLAP uses column-oriented, compressed storage, usually in separate systems.`,
+      ex: `OLTP: a checkout reads one cart and writes one order in PostgreSQL, MySQL or DynamoDB. OLAP: "revenue per store per month for the last two years" in BigQuery, Snowflake, Redshift or ClickHouse. HTAP systems try to serve both. Examples include TiDB with TiFlash columnar replicas, SQL Server columnstore indexes and SingleStore.`,
       section: "oltp-vs-olap",
     },
     {
       id: "data-warehouse",
       term: "Data warehouse",
-      def: `A separate database, read-only for analysts, holding a copy of the data from all of a company's OLTP systems, organized for analytics, so analysts can query freely without affecting operations. Data arrives via <strong>ETL or ELT</strong>, as periodic dumps or continuous change streams.`,
-      problem: `Analytic queries on production OLTP databases scan huge ranges and hurt customer-facing latency, and the data is scattered across dozens of systems.`,
-      why: `Separation lets each side be optimized. OLTP databases keep their latency guarantees, and the warehouse uses columnar, compressed storage tuned for scans. It also integrates data from dozens of systems (web shop, point of sale, inventory, HR) into one consistent schema. Warehouses usually speak SQL, because BI tools generate it, but their internals look nothing like an OLTP engine. Modern cloud warehouses separate storage (columnar files in object storage) from elastic compute, and <strong>ELT</strong> (load raw data, transform it inside the warehouse with tools like dbt) has largely replaced transforming before loading. A small company with few systems may be fine with an ordinary SQL database, or even a spreadsheet.`,
-      ex: `Teradata and Vertica; Amazon Redshift (2012, based on ParAccel); Google BigQuery (built on Dremel, described in a 2010 paper); Snowflake (SIGMOD 2016: storage in S3, compute in elastic "virtual warehouses"); ClickHouse; and lakehouses on Apache Iceberg, Delta Lake or Hudi tables over Parquet files.`,
+      def: `A data warehouse is a separate database, read-only for analysts, that holds a copy of the data from all of a company's OLTP systems, organized for analytics. Analysts can query it freely without affecting operations. Data arrives through <strong>ETL or ELT</strong> as periodic dumps or continuous change streams.`,
+      problem: `Analytic queries on production OLTP databases scan huge ranges and hurt customer-facing latency. The data is also scattered across dozens of systems.`,
+      why: `Separation lets each side be optimized. OLTP databases keep their latency guarantees, while the warehouse uses columnar, compressed storage tuned for scans. It also integrates data from dozens of systems into one consistent schema: web shop, point of sale, inventory and HR. Warehouses usually speak SQL because BI tools generate it, but their internals look nothing like an OLTP engine. Modern cloud warehouses separate storage, meaning columnar files in object storage, from elastic compute. <strong>ELT</strong> loads raw data and then transforms it inside the warehouse with tools like dbt. This has largely replaced transforming before loading. A small company with few systems may be fine with an ordinary SQL database, or even a spreadsheet.`,
+      ex: `Examples include Teradata and Vertica. Amazon Redshift (2012) is based on ParAccel. Google BigQuery builds on Dremel, described in a 2010 paper. Snowflake's SIGMOD 2016 paper describes storage in S3 and compute in elastic "virtual warehouses". Other examples are ClickHouse, and lakehouses using Apache Iceberg, Delta Lake or Hudi tables over Parquet files.`,
       section: "oltp-vs-olap",
     },
     {
       id: "etl",
       term: "ETL (extract–transform–load)",
-      def: `A pipeline that pulls data out of OLTP systems (periodic dumps or continuous change streams), cleans and reshapes it into an analysis-friendly schema, and loads it into the warehouse. Cloud warehouses often use <strong>ELT</strong>: load the raw data first, then transform it inside the warehouse.`,
-      problem: `Analysts need data from dozens of operational systems in one consistent schema, without loading those systems with analytic queries.`,
-      why: `It decouples the warehouse's schema from each operational system's. Transformations clean data, conform keys and reshape it into a star schema. Batch extracts are simple but stale (yesterday's data). <strong>Change data capture</strong> (CDC) from the database's WAL or binlog keeps the warehouse seconds to minutes behind (Chapter 11). Pipelines break when upstream schemas change, so schema evolution matters (Chapter 4).`,
-      ex: `Nightly batch jobs scheduled by a tool such as Airflow; Debezium reading the PostgreSQL WAL or MySQL binlog into Kafka; managed loaders such as Fivetran copying raw tables into Snowflake or BigQuery, with dbt models doing the transformation in SQL.`,
+      def: `An ETL (extract, transform, load) pipeline pulls data out of OLTP systems, as periodic dumps or continuous change streams. It cleans and reshapes the data for analytics, then loads it into the warehouse. Cloud warehouses often use <strong>ELT</strong>: load the raw data first, then transform it inside the warehouse.`,
+      problem: `Analysts need data from dozens of operational systems in one consistent schema. They also need to avoid loading those systems with analytic queries.`,
+      why: `ETL decouples the warehouse's schema from each operational system's schema. Transformations clean data, conform keys and reshape it into a star schema. Batch extracts are simple but stale: yesterday's data. <strong>Change data capture</strong> (CDC) reads the database's WAL or binlog and keeps the warehouse seconds to minutes behind (Chapter 11). Pipelines break when upstream schemas change, so schema evolution matters (Chapter 4).`,
+      ex: `One option is nightly batch jobs scheduled by a tool such as Airflow. Another is Debezium reading the PostgreSQL WAL or MySQL binlog into Kafka. Managed loaders such as Fivetran copy raw tables into Snowflake or BigQuery, while dbt models do the transformation in SQL.`,
       section: "oltp-vs-olap",
     },
     {
       id: "star-snowflake-schema",
       term: "Star and snowflake schema",
-      def: `<strong>Star schema</strong> (dimensional modeling): a central <strong>fact table</strong> with one row per event (a sale, a page view, a click) at fine granularity. Its columns are measures (quantity, net price, cost) plus foreign keys to <strong>dimension tables</strong> that describe who, what, where, when, how and why (customer, product, store, promotion, date). <strong>Snowflake schema</strong>: dimensions are normalized further into sub-dimensions (product to brand and category).`,
-      problem: `Analysts need a predictable, easy-to-query layout where every business event is recorded once with its who, what, where and when.`,
-      why: `Queries become predictable: filter and group by dimension attributes, aggregate fact columns, one join per dimension. Fact tables dominate the size (the book, circa 2017, cites tens of petabytes of transaction history at companies such as Apple, Walmart and eBay) and are <strong>often 100+ columns wide</strong>; dimension tables are smaller but can be wide too. <strong>Date is usually a dimension</strong>, so calendar attributes such as public holidays or fiscal quarters can be queried. Star schemas are deliberately denormalized compared with Chapter 2's normalization advice, and analysts often prefer them to snowflakes because they are simpler.`,
-      ex: `Ralph Kimball's <em>The Data Warehouse Toolkit</em> (1996) popularized dimensional modeling. Retail example: <code>fact_sales(date_key, product_sk, store_sk, promotion_sk, customer_sk, quantity, net_price, ...)</code> with <code>dim_date</code>, <code>dim_product</code>, <code>dim_store</code>, <code>dim_promotion</code> and <code>dim_customer</code>. A basket of several products becomes several fact rows.`,
+      def: `A <strong>star schema</strong>, used in dimensional modeling, centers on a <strong>fact table</strong> with one fine-grained row per event: a sale, page view or click. Its columns hold measures such as quantity, net price and cost, plus foreign keys to <strong>dimension tables</strong>. Dimensions describe who, what, where, when, how and why: customer, product, store, promotion and date. A <strong>snowflake schema</strong> normalizes dimensions further into sub-dimensions, such as product to brand and category.`,
+      problem: `Analysts need a predictable, easy-to-query layout. Every business event should be recorded once with its who, what, where and when.`,
+      why: `Queries become predictable: filter and group by dimension attributes, aggregate fact columns, and use one join per dimension. Fact tables dominate the size and are <strong>often 100+ columns wide</strong>. The book, circa 2017, cites tens of petabytes of transaction history at companies such as Apple, Walmart and eBay. Dimension tables are smaller but can be wide too. <strong>Date is usually a dimension</strong>, so queries can use calendar attributes such as public holidays or fiscal quarters. Star schemas are deliberately denormalized compared with Chapter 2's normalization advice. Analysts often prefer them to snowflakes because they are simpler.`,
+      ex: `Ralph Kimball's <em>The Data Warehouse Toolkit</em> (1996) popularized dimensional modeling. A retail example is <code>fact_sales(date_key, product_sk, store_sk, promotion_sk, customer_sk, quantity, net_price, ...)</code> with <code>dim_date</code>, <code>dim_product</code>, <code>dim_store</code>, <code>dim_promotion</code> and <code>dim_customer</code>. A basket of several products becomes several fact rows.`,
       section: "oltp-vs-olap",
     },
 
@@ -286,37 +286,37 @@ DDIA.registerChapter({
     {
       id: "column-oriented-storage",
       term: "Column-oriented storage",
-      def: `Store all the values of one column contiguously, in its own file or region, instead of all the fields of one row together. <strong>Every column file keeps the rows in the same order</strong>: position <em>k</em> of every column file together forms row <em>k</em>. A query reads and parses only the columns it uses.`,
+      def: `Column-oriented storage keeps all the values of one column together, in its own file or region, instead of keeping all the fields of one row together. <strong>Every column file keeps the rows in the same order</strong>: position <em>k</em> of every column file together forms row <em>k</em>. A query reads and parses only the columns it uses.`,
       problem: `Row stores must read entire rows of 100+ columns from disk even when a query needs 3 columns.`,
-      why: `I/O becomes proportional to the columns a query touches, not to the row width: reading 3 of 100 similar-width columns moves about 33x less data. Same-typed, repetitive values compress well and suit vectorized execution. It works only because the columns share row order, so <strong>you sort whole rows</strong>; sorting one column on its own breaks the alignment. Point lookups of whole rows and single-row writes get worse, because one row is spread over many files.`,
-      ex: `Parquet and ORC files; Vertica (from C-Store), Redshift, BigQuery (from Dremel), Snowflake, ClickHouse and DuckDB. <strong>Not columnar</strong>: Cassandra and HBase "column families" (from Bigtable) store all the columns of a row together with its row key, so they are mostly row-oriented despite the name.`,
+      why: `I/O is proportional to the columns a query touches, not the row width. Reading 3 of 100 similar-width columns moves about 33x less data. Same-typed, repetitive values compress well and suit vectorized execution. This works only because the columns share row order, so <strong>you sort whole rows</strong>. Sorting one column on its own breaks the alignment. Point lookups of whole rows and single-row writes get worse because one row is spread over many files.`,
+      ex: `Examples include Parquet and ORC files, Redshift, Snowflake, ClickHouse and DuckDB. Vertica comes from C-Store and BigQuery from Dremel. Cassandra and HBase "column families" (from Bigtable) are <strong>not columnar</strong>. They store all a row's columns together with its row key, so they are mostly row-oriented despite the name.`,
       section: "column-storage",
     },
     {
       id: "column-compression",
       term: "Column compression",
-      def: `Encodings that exploit repetition within a column. <strong>Dictionary encoding</strong> (the most common in practice) replaces values with small integer codes. <strong>Bitmap encoding</strong> keeps one bitmap per distinct value, with one bit per row. <strong>Run-length encoding</strong> (RLE) stores (value, count) runs. Delta, frame-of-reference and bit-packing shrink numbers. Engines combine these and often apply a general-purpose codec (LZ4, Zstd, Snappy) on top.`,
-      problem: `Even reading only the needed columns, scanning billions of values is bandwidth-bound; columns are repetitive, so they compress far better than rows.`,
-      why: `Savings depend heavily on the data: usually several times over raw, and orders of magnitude only for low-cardinality columns sorted into long runs. Less data means less disk and memory bandwidth and more values per CPU cache line. Bitmaps also evaluate predicates directly: <code>product_sk IN (12, 40, 41)</code> is an OR of three bitmaps, and <code>product_sk = 7 AND store_sk = 3</code> is an AND, which works only because all columns share row order. Bitmaps for high-cardinality columns are sparse, so they are run-length encoded too (Roaring bitmaps are a popular modern format).`,
+      def: `Column compression uses encodings that exploit repetition within a column. <strong>Dictionary encoding</strong>, the most common in practice, replaces values with small integer codes. <strong>Bitmap encoding</strong> keeps one bitmap per distinct value, with one bit per row. <strong>Run-length encoding</strong> (RLE) stores (value, count) runs. Delta, frame-of-reference and bit-packing shrink numbers. Engines combine these encodings and often add a general-purpose codec such as LZ4, Zstd or Snappy.`,
+      problem: `Even when reading only the needed columns, scanning billions of values is bandwidth-bound. Columns are repetitive, so they compress far better than rows.`,
+      why: `Savings depend heavily on the data. They are usually several times over raw, and reach orders of magnitude only for low-cardinality columns (few distinct values) sorted into long runs. Less data means less disk and memory bandwidth, plus more values per CPU cache line. Bitmaps also evaluate predicates directly. <code>product_sk IN (12, 40, 41)</code> becomes an OR of three bitmaps. <code>product_sk = 7 AND store_sk = 3</code> becomes an AND. This works only because all columns share row order. Bitmaps for high-cardinality columns are sparse, so they are run-length encoded too. Roaring bitmaps are a popular modern format.`,
       ex: `Parquet combines dictionary encoding with an RLE/bit-packing hybrid, and ORC is similar. ClickHouse has <code>LowCardinality</code> (dictionary) columns and codecs such as Delta, DoubleDelta and Gorilla. Apache Druid and Apache Pinot build Roaring bitmap indexes. Abadi et al. survey the techniques.`,
       section: "column-storage",
     },
     {
       id: "sort-order-in-columns",
       term: "Sort order in columns",
-      def: `Keep the rows of a column store sorted by one or more chosen columns, as in an SSTable (say date first, then product), instead of in insertion order. You sort <strong>whole rows</strong>, never columns independently, because every column file must stay aligned.`,
+      def: `Sort order means a column store keeps its rows sorted by one or more chosen columns, such as date first and then product, instead of in insertion order. This is the same idea as an SSTable. You sort <strong>whole rows</strong>, never columns independently, because every column file must stay aligned.`,
       problem: `Without an order, every query scans everything, and repeated values are scattered so run-length encoding can't help.`,
-      why: `Sort keys act as an index: a "last month" query reads only that month's range, and per-block min/max statistics (<strong>zone maps</strong>) let the engine skip blocks that can't match. They also help compression. <strong>The first sort key compresses best</strong>, forming long runs that RLE shrinks to almost nothing even over billions of rows; the second compresses less, and later columns look essentially random. Choose sort keys from common query filters. Data is replicated anyway, so C-Store/Vertica stored each replica in a different sort order (projections) and let each query use the best one.`,
-      ex: `Vertica projections; Redshift sort keys with min/max metadata per 1 MB block; ClickHouse's ORDER BY key with a sparse index entry per 8,192-row granule; Snowflake pruning micro-partitions by their min/max metadata; Parquet row-group statistics that let readers skip whole row groups.`,
+      why: `Sort keys act as an index: a "last month" query reads only that month's range. Per-block min/max statistics, called <strong>zone maps</strong>, let the engine skip blocks that can't match. Sorting also helps compression. <strong>The first sort key compresses best</strong>, forming long runs that RLE shrinks to almost nothing even over billions of rows. The second compresses less, and later columns look essentially random. Choose sort keys from common query filters. Data is replicated anyway, so C-Store/Vertica stored each replica in a different sort order, called a projection. Each query could then use the best one.`,
+      ex: `Vertica uses projections. Redshift has sort keys with min/max metadata per 1 MB block. ClickHouse's ORDER BY key has a sparse index entry per 8,192-row granule. Snowflake prunes micro-partitions by their min/max metadata. Parquet row-group statistics let readers skip whole row groups.`,
       section: "column-storage",
     },
     {
       id: "vectorized-processing",
       term: "Vectorized processing",
-      def: `Running query operators over <strong>batches of column values</strong> (often around a thousand) that fit in the CPU cache, in tight loops with no function call per row, often with SIMD instructions and sometimes directly on compressed data.`,
-      problem: `Once columnar layouts cut disk I/O, per-row CPU overhead (function calls, branch mispredictions, cache misses) becomes the bottleneck when scanning billions of rows.`,
-      why: `Analytic engines become bound by CPU and memory bandwidth, not by disk. Cache-sized chunks stay in L1/L2, per-row interpretation overhead disappears, the compiler can use SIMD, and compressed data fits more values per cache line. Bitwise AND/OR over bitmaps can run directly on compressed chunks. The main alternative is compiling each query into machine code (HyPer, Spark's whole-stage code generation).`,
-      ex: `MonetDB/X100 (CIDR 2005) introduced the model, later commercialized as Vectorwise. DuckDB, ClickHouse and Snowflake execute vectorized, and Meta's Velox is a vectorized execution library. Apache Arrow standardizes the in-memory columnar format these batches use.`,
+      def: `Vectorized processing runs query operators over <strong>batches of column values</strong>, often around a thousand, that fit in the CPU cache. Tight loops avoid a function call per row. They often use SIMD instructions (one CPU instruction applied to many values at once) and sometimes work directly on compressed data.`,
+      problem: `Columnar layouts cut disk I/O. Then per-row CPU overhead, including function calls, branch mispredictions and cache misses, becomes the bottleneck when scanning billions of rows.`,
+      why: `Analytic engines become bound by CPU and memory bandwidth, not disk. Cache-sized chunks stay in L1/L2, and per-row interpretation overhead disappears. The compiler can use SIMD, while compressed data fits more values per cache line. Bitwise AND/OR over bitmaps can run directly on compressed chunks. The main alternative is compiling each query into machine code, as in HyPer and Spark's whole-stage code generation.`,
+      ex: `MonetDB/X100 (CIDR 2005) introduced the model, later commercialized as Vectorwise. DuckDB, ClickHouse and Snowflake execute vectorized. Meta's Velox is a vectorized execution library. Apache Arrow standardizes the in-memory columnar format these batches use.`,
       section: "column-storage",
     },
 
@@ -324,19 +324,19 @@ DDIA.registerChapter({
     {
       id: "column-store-writes",
       term: "Write buffering in column stores",
-      def: `Column stores send writes to an <strong>in-memory store</strong> (often row-oriented) and periodically <strong>merge them in bulk</strong> into new compressed, sorted column files, LSM-style. Queries read both and combine the results, so new data is visible right away.`,
-      problem: `Compressed, sorted column files can't be updated in place: inserting one row in the middle would mean rewriting every column file consistently.`,
-      why: `It's the LSM idea applied to analytics: writes are cheap and visible to the next query, and reads stay fast as long as the merges keep up. Single-row inserts are the anti-pattern, because each one creates a small file or part that has to be merged. Batch inserts (thousands of rows at a time) or use the engine's buffered or asynchronous inserts.`,
-      ex: `Vertica's classic design had an in-memory write-optimized store (WOS) and an on-disk read-optimized store (ROS), with a Tuple Mover merging them; later versions load straight into ROS. Each ClickHouse INSERT creates an immutable part that background merges combine, and tiny frequent inserts end in a "too many parts" error. Iceberg and Delta Lake handle row-level changes by rewriting Parquet files (copy-on-write) or by writing delete files that readers merge (merge-on-read), followed by compaction.`,
+      def: `Column stores send writes to an often row-oriented <strong>in-memory store</strong>, then periodically <strong>merge them in bulk</strong> into new compressed, sorted column files, LSM-style. Queries read both stores and combine the results, so new data is visible right away.`,
+      problem: `Compressed, sorted column files can't be updated in place. Inserting one row in the middle would mean rewriting every column file consistently.`,
+      why: `This is the LSM idea applied to analytics. Writes are cheap and visible to the next query, while reads stay fast as long as merges keep up. Single-row inserts are the anti-pattern because each one creates a small file or part that must be merged. Insert thousands of rows at a time, or use the engine's buffered or asynchronous inserts.`,
+      ex: `Vertica's classic design had an in-memory write-optimized store (WOS) and an on-disk read-optimized store (ROS). A Tuple Mover merged them; later versions load straight into ROS. Each ClickHouse INSERT creates an immutable part that background merges combine. Tiny frequent inserts end in a "too many parts" error. Iceberg and Delta Lake handle row-level changes in two ways. They can rewrite Parquet files (copy-on-write), or write delete files that readers merge (merge-on-read), followed by compaction.`,
       section: "column-writes-and-cubes",
     },
     {
       id: "materialized-view-data-cube",
       term: "Materialized view / data cube",
-      def: `A <strong>materialized view</strong> stores a query's result on disk (a denormalized copy) and must be refreshed or maintained when the base data changes; a <em>virtual</em> view is just a saved query, expanded at read time. A <strong>data cube</strong> (OLAP cube) is a materialized grid of aggregates grouped by several dimensions, e.g. date x product with SUM(net_price) in each cell and totals along each row and column. Real cubes often have five or more dimensions.`,
+      def: `A <strong>materialized view</strong> stores a query's result on disk as a denormalized copy, which must be refreshed or maintained when the base data changes. A <em>virtual</em> view is just a saved query, expanded at read time. A <strong>data cube</strong> (OLAP cube) is a materialized grid of aggregates grouped by several dimensions. For example, date x product might hold SUM(net_price) in each cell, with totals along each row and column. Real cubes often have five or more dimensions.`,
       problem: `Dashboards repeatedly run the same expensive aggregations over raw data.`,
-      why: `Precomputed answers turn scans into lookups, at the cost of write work, storage and staleness, which is why they suit read-heavy warehouses better than OLTP databases. The limits are concrete. A cube can't answer questions about attributes that aren't dimensions: "what share of sales comes from items over $100?" is impossible if price isn't a dimension. Only <strong>decomposable aggregates</strong> roll up: SUM, COUNT, MIN and MAX (store SUM and COUNT to get AVG). Medians and exact distinct counts don't; sketches such as HyperLogLog approximate them. A d-dimensional cube has 2^d group-by combinations. So keep the raw facts and precompute only the hot paths.`,
-      ex: `Gray et al.'s data cube operator (1996) became SQL's <code>GROUP BY CUBE</code> and <code>ROLLUP</code>. PostgreSQL 9.3 added <code>CREATE MATERIALIZED VIEW</code> with explicit <code>REFRESH</code> (<code>CONCURRENTLY</code> since 9.4), which recomputes the whole view. ClickHouse materialized views act as insert triggers feeding aggregating tables; Apache Druid rolls up rows at ingestion; Apache Kylin (from eBay) precomputes cubes on Hadoop; streaming systems such as Materialize and RisingWave maintain views incrementally (Chapters 11–12).`,
+      why: `Precomputed answers turn scans into lookups. The costs are write work, storage and staleness, so they suit read-heavy warehouses better than OLTP databases. The limits are concrete. A cube can't answer questions about attributes that aren't dimensions. "What share of sales comes from items over $100?" is impossible if price isn't a dimension. Only <strong>decomposable aggregates</strong> roll up: SUM, COUNT, MIN and MAX. Store SUM and COUNT to get AVG. Medians and exact distinct counts don't roll up; sketches such as HyperLogLog approximate them. A d-dimensional cube has 2^d group-by combinations. So keep the raw facts and precompute only the hot paths.`,
+      ex: `Gray et al.'s data cube operator (1996) became SQL's <code>GROUP BY CUBE</code> and <code>ROLLUP</code>. PostgreSQL 9.3 added <code>CREATE MATERIALIZED VIEW</code> with explicit <code>REFRESH</code>, which recomputes the whole view. <code>CONCURRENTLY</code> arrived in 9.4. ClickHouse materialized views act as insert triggers feeding aggregating tables. Apache Druid rolls up rows at ingestion. Apache Kylin (from eBay) precomputes cubes on Hadoop. Streaming systems such as Materialize and RisingWave maintain views incrementally (Chapters 11–12).`,
       section: "column-writes-and-cubes",
     },
   ],
@@ -350,16 +350,16 @@ DDIA.registerChapter({
       type: "table",
       headers: ["", "B-tree", "LSM-tree"],
       rows: [
-        [`<span style="overflow-wrap:normal;word-break:normal">Writes</span>`, "In place: find the leaf page, modify it, write it back later; WAL record first", "Append to the WAL and insert into the memtable; flushed sequentially as SSTables"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Reads touch</span>`, "One root-to-leaf path (3–4 pages; upper levels cached, so 1–2 disk reads)", "Memtable + every L0 file covering the key + up to one file per deeper level (leveled); Bloom filters skip most files"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Range scans</span>`, "Descend once, then walk the linked leaves", "Merge one iterator per overlapping sorted run; Bloom filters don't help"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Each key stored</span>`, "Exactly once (range locks attach easily)", "Possibly in several files until compaction"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Write amplification</span>`, "WAL + whole-page rewrite (4–16 KB) per change, extra on splits/doublewrite", "Rewritten at each compaction (leveled: high, often 10x+; tiered: lower)"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Space amplification</span>`, "Fragmentation (pages ~50–94% full)", "Leveled ≈ 1.1x in steady state; size-tiered often 2x or more in the worst case; tombstones until compaction"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Compression</span>`, "Page compression exists (InnoDB, WiredTiger) but fixed pages limit it", "Immutable blocks compress well; no half-empty pages"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Latency predictability</span>`, "Smooth; costs paid inline on each write", "Compaction competes for disk bandwidth: p99 spikes, write stalls if it falls behind"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Concurrency</span>`, "Latches on pages; careful split protocols (B-link trees)", "Immutable files need no read locks; concurrent memtable (skip list)"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Crash safety</span>`, "WAL + LSN-based redo; full page images or doublewrite for torn pages", "WAL replays the memtable; SSTables are immutable"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Writes</span>`, "Find the leaf page and modify it in place, then write it back later. The write-ahead log (WAL) record comes first", "Append to the WAL and insert into the memtable. Flush full memtables sequentially as SSTables"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Reads touch</span>`, "One root-to-leaf path of 3–4 pages. Cached upper levels leave 1–2 disk reads", "Memtable, every L0 file covering the key, and up to one file per deeper level when leveled. Bloom filters skip most files"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Range scans</span>`, "Descend once, then walk the linked leaves", "Merge one iterator per overlapping sorted run. Bloom filters don't help"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Each key stored</span>`, "Exactly once, so range locks attach easily", "Possibly in several files until compaction"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Write amplification</span>`, "WAL plus a whole-page rewrite (4–16 KB) per change. Splits and doublewrite add more", "Data is rewritten at each compaction. Leveled is high, often 10x+; tiered is lower"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Space amplification</span>`, "Fragmentation leaves pages ~50–94% full", "Leveled ≈ 1.1x in steady state. Size-tiered is often 2x or more in the worst case. Tombstones remain until compaction"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Compression</span>`, "InnoDB and WiredTiger support page compression, but fixed pages limit it", "Immutable blocks compress well, with no half-empty pages"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Latency predictability</span>`, "Steady, because costs are paid inline on each write", "Compaction competes for disk bandwidth, causing p99 spikes. Falling behind causes write stalls"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Concurrency</span>`, "Pages need latches. Splits need careful protocols such as B-link trees", "Immutable files need no read locks. The memtable is a concurrent skip list"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Crash safety</span>`, "WAL plus redo using log sequence numbers (LSNs). Full page images or doublewrite handle torn pages", "The WAL rebuilds the memtable. Immutable SSTables can't be half-modified"],
         [`<span style="overflow-wrap:normal;word-break:normal">Examples</span>`, "PostgreSQL, MySQL InnoDB, SQL Server, Oracle, SQLite, MongoDB WiredTiger, LMDB (copy-on-write)", "RocksDB, LevelDB, Cassandra, ScyllaDB, HBase, Pebble (CockroachDB), Lucene segments"],
       ],
       note: "Folk wisdom says LSM for writes and B-tree for reads. Benchmark your own workload: value size, cache size and settings change the answer.",
@@ -369,10 +369,10 @@ DDIA.registerChapter({
       type: "table",
       headers: ["", "Definition", "B-tree", "Leveled LSM", "Size-tiered LSM", "Hash log (Bitcask)"],
       rows: [
-        [`<span style="overflow-wrap:normal;word-break:normal">Write amp</span>`, "Disk bytes written per byte the app wrote", "WAL + full page per change; worst case ≈ page / row size (16 KB / 100 B ≈ 164x)", "Up to ≈ the size ratio (~10) per level; 10–30x total commonly reported", "Lower: about once per tier", "Low: one append, plus merges that copy live values"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Read amp</span>`, "Disk reads per query", "One path; 1–2 reads with cached upper levels", "L0 files + at most one per level; ≈ 1 read per point lookup with Bloom filters", "Several overlapping runs per tier", "1 read per lookup; no range scans"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Space amp</span>`, "Disk bytes per byte of live data", "Fragmentation; pages ~50–94% full", "≈ 1.1x in steady state", "Often 2x+ worst case; big merges need free space", "Grows with garbage until the next merge"],
-        [`<span style="overflow-wrap:normal;word-break:normal">RAM needs</span>`, "What must stay in memory", "Hot pages (upper levels cached)", "Memtable, Bloom filters, index blocks", "Memtable, Bloom filters, index blocks", "Every key (the keydir)"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Write amp</span>`, "Disk bytes written per byte the app wrote", "WAL plus a full page per change. Worst case ≈ page / row size (16 KB / 100 B ≈ 164x)", "Up to ≈ the size ratio (~10) per level. A total of 10–30x is commonly reported", "Lower: about once per tier", "Low: one append, plus merges that copy live values"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Read amp</span>`, "Disk reads per query", "One path, costing 1–2 reads with cached upper levels", "L0 files plus at most one per level. With Bloom filters, ≈ 1 read per point lookup", "Several overlapping runs per tier", "1 read per lookup. No range scans"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Space amp</span>`, "Disk bytes per byte of live data", "Fragmentation leaves pages ~50–94% full", "≈ 1.1x in steady state", "Often 2x+ in the worst case. Big merges need free space", "Grows with garbage until the next merge"],
+        [`<span style="overflow-wrap:normal;word-break:normal">RAM needs</span>`, "What must stay in memory", "Hot pages, with upper levels cached", "Memtable, Bloom filters, index blocks", "Memtable, Bloom filters, index blocks", "Every key (the keydir)"],
       ],
       note: "RUM conjecture (Athanassoulis et al., 2016): an access method can optimize at most two of read, update and memory/space overhead.",
     },
@@ -380,11 +380,11 @@ DDIA.registerChapter({
       title: "LSM write path and read path",
       type: "list",
       items: [
-        "<strong>Write</strong>: append to the WAL (fsync per policy, often group commit) → insert into the memtable → when full (RocksDB default 64 MB), freeze it and flush an L0 SSTable with its block index and Bloom filter → drop that WAL segment → compaction merges L0 into L1, L1 into L2, and so on.",
-        "<strong>Point read</strong>: memtable → frozen memtables → L0 files newest to oldest (every file whose key range covers the key) → at most one file per deeper level. Check the Bloom filter before each file read. The first version found wins; a tombstone ends the search with \"not found\".",
-        "<strong>Range scan</strong>: one iterator per sorted run (memtable, each overlapping L0 file, one per level), k-way merged. Newest version wins, tombstones hide keys, per-file min/max keys skip files; Bloom filters don't apply.",
-        "<strong>Delete</strong> = write a tombstone. Space comes back only when compaction merges the tombstone with everything it shadows (at the bottom level, and after <code>gc_grace_seconds</code> in Cassandra).",
-        "<strong>Cassandra caveat</strong>: a row's cells can be spread across SSTables, so reads merge cells by timestamp from every SSTable that may hold the partition, instead of stopping at the first hit.",
+        "<strong>Write</strong>: append to the WAL, with fsync per policy and often group commit. Insert into the memtable. When full (RocksDB default 64 MB), freeze it and flush an L0 SSTable with its block index and Bloom filter. Drop that WAL segment. Compaction merges L0 into L1, L1 into L2, and so on.",
+        "<strong>Point read</strong>: check the memtable, then frozen memtables, then L0 files newest to oldest. Check every L0 file whose key range covers the key, then at most one file per deeper level. Use the Bloom filter before each file read. The first version found wins. A tombstone ends the search with \"not found\".",
+        "<strong>Range scan</strong>: create one iterator per sorted run: the memtable, each overlapping L0 file, and one per level. Merge them k-way. The newest version wins, and tombstones hide keys. Per-file min/max keys skip files; Bloom filters don't apply.",
+        "<strong>Delete</strong> = write a tombstone. Space comes back only when compaction merges the tombstone with everything it shadows. This happens at the bottom level, and after <code>gc_grace_seconds</code> in Cassandra.",
+        "<strong>Cassandra caveat</strong>: a row's cells can be spread across SSTables. Reads merge cells by timestamp from every SSTable that may hold the partition, instead of stopping at the first hit.",
       ],
     },
     {
@@ -392,12 +392,12 @@ DDIA.registerChapter({
       type: "table",
       headers: ["", "Size-tiered", "Leveled", "Time-window"],
       rows: [
-        [`<span style="overflow-wrap:normal;word-break:normal">How it merges</span>`, "Merge several SSTables of similar size into one bigger file", "L1+ are each one sorted run of small non-overlapping files, ~10x per level; merge one file into the overlapping files of the next level", "Size-tiered inside the current time window; a closed window is compacted into one file and left alone"],
+        [`<span style="overflow-wrap:normal;word-break:normal">How it merges</span>`, "Merge several SSTables of similar size into one bigger file", "Each level from L1+ is one sorted run of small non-overlapping files, with ~10x growth per level. Merge one file into overlapping files at the next level", "Use size-tiered compaction inside the current time window. Compact a closed window into one file and leave it alone"],
         [`<span style="overflow-wrap:normal;word-break:normal">Write amp</span>`, "Low", "High: up to ≈ 10x per level (10–30x total reported)", "Very low"],
         [`<span style="overflow-wrap:normal;word-break:normal">Read amp</span>`, "Higher: several overlapping runs per tier", "Low: L0 files + at most one file per level", "Low for time-bounded queries"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Space amp</span>`, "High: often 2x+ worst case; a big merge needs free space ≈ its inputs", "Low: ≈ 1.1x", "Low: expired windows dropped whole"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Best for</span>`, "Write-heavy, insert-mostly data", "Read-heavy, update-heavy, space-sensitive", "Append-only time series with TTLs"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Used by</span>`, "HBase; Cassandra STCS (long the default); RocksDB universal", "LevelDB, RocksDB (default), Cassandra LCS", "Cassandra TWCS"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Space amp</span>`, "High: often 2x+ in the worst case. A big merge needs free space ≈ its inputs", "Low: ≈ 1.1x", "Low: expired windows dropped whole"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Best for</span>`, "Write-heavy, insert-mostly data", "Read-heavy, update-heavy, space-sensitive data", "Append-only time series with TTLs"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Used by</span>`, "HBase. Cassandra SizeTieredCompactionStrategy (STCS, long the default). RocksDB universal", "LevelDB, RocksDB (default), Cassandra LeveledCompactionStrategy (LCS)", "Cassandra TimeWindowCompactionStrategy (TWCS)"],
       ],
       note: "Cassandra 5.0 added the Unified Compaction Strategy, which can be tuned to behave like tiered or leveled.",
     },
@@ -408,21 +408,21 @@ DDIA.registerChapter({
 <p><span class="formula">best k = (m/n) · ln 2</span></p>
 <p><span class="formula">bits per key m/n = −ln p / (ln 2)² ≈ 1.44 · log₂(1/p)</span></p>
 <ul>
-<li>p = 10% → ≈ 4.8 bits/key, k = 3. p = 1% → ≈ 9.6 bits/key, k = 7. p = 0.1% → ≈ 14.4 bits/key, k = 10.</li>
+<li>p = 10% → ≈ 4.8 bits/key, k = 3. For p = 1%, use ≈ 9.6 bits/key and k = 7. For p = 0.1%, use ≈ 14.4 bits/key and k = 10.</li>
 <li>Rule of thumb: <strong>10 bits/key, k = 7 ≈ 0.8–1%</strong>. Each extra ~4.8 bits per key cuts the rate 10x.</li>
 <li>1 billion keys at 1% ≈ 9.6 Gbit ≈ <strong>1.2 GB</strong> of RAM.</li>
-<li>Same memory, wrong k hurts: at 4.8 bits/key, k = 3 gives ≈ 10%, k = 7 gives ≈ 16%.</li>
-<li>No false negatives; no deletions (counting Bloom or cuckoo filters can delete, at extra cost); no help for range scans.</li>
+<li>With the same memory, the wrong k hurts. At 4.8 bits/key, k = 3 gives ≈ 10%, while k = 7 gives ≈ 16%.</li>
+<li>There are no false negatives. Standard filters don't support deletions; counting Bloom or cuckoo filters can delete at extra cost. Bloom filters of any kind don't help range scans.</li>
 </ul>`,
     },
     {
       title: "Crash safety in one line each",
       type: "note",
       body: `<ul>
-<li><strong>B-tree</strong>: WAL + LSN-based redo from the last checkpoint (+ full page images or a doublewrite buffer for torn pages).</li>
-<li><strong>LSM-tree</strong>: WAL rebuilds the memtable; SSTables are immutable, so they can't be half-modified.</li>
-<li><strong>Copy-on-write B-tree</strong> (LMDB): write new pages elsewhere, then atomically swap the root pointer; no redo needed.</li>
-<li><strong>Bitcask</strong>: per-record CRCs reject torn records; hint files speed up rebuilding the in-memory keydir.</li>
+<li><strong>B-tree</strong>: the WAL is replayed (redone) from the last checkpoint, and log sequence numbers (LSNs) let redo skip changes a page already has. Full page images or a doublewrite buffer handle torn pages.</li>
+<li><strong>LSM-tree</strong>: the WAL rebuilds the memtable. Immutable SSTables can't be half-modified.</li>
+<li><strong>Copy-on-write B-tree</strong> (LMDB): write new pages elsewhere, then atomically swap the root pointer. No redo is needed.</li>
+<li><strong>Bitcask</strong>: per-record CRCs reject torn records. Hint files speed up rebuilding the in-memory keydir.</li>
 <li>All of them assume fsync really means "on stable storage" (PostgreSQL fsyncgate, 2018).</li>
 </ul>`,
     },
@@ -431,30 +431,30 @@ DDIA.registerChapter({
       type: "table",
       headers: ["Index", "Good for", "Bad for", "Example"],
       rows: [
-        [`<span style="overflow-wrap:normal;word-break:normal">Hash (in-memory keydir)</span>`, "Exact-key lookups in one read", "Ranges, ORDER BY, prefixes; more keys than RAM", "Bitcask, Redis dictionary, PostgreSQL hash index"],
-        [`<span style="overflow-wrap:normal;word-break:normal">SSTable / LSM-tree</span>`, "High write throughput, ranges, compression", "Read amplification; compaction tuning", "RocksDB, Cassandra, HBase"],
-        [`<span style="overflow-wrap:normal;word-break:normal">B-tree / B+tree</span>`, "Point, range, prefix and ORDER BY with predictable latency", "Page-rewrite write amp; random-key inserts", "PostgreSQL nbtree, InnoDB, SQLite"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Heap + secondary indexes</span>`, "Many indexes sharing one copy of each row", "Extra heap hop per hit; moved rows touch every index", "PostgreSQL, SQL Server heaps"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Clustered</span>`, "PK lookups and ranges with the row in the leaf", "Secondary lookups take two descents; a wide PK bloats every index", "InnoDB, SQL Server clustered index"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Hash (in-memory keydir)</span>`, "Exact-key lookups in one read", "Range scans, ORDER BY and prefix matches. More keys than fit in RAM", "Bitcask, Redis dictionary, PostgreSQL hash index"],
+        [`<span style="overflow-wrap:normal;word-break:normal">SSTable / LSM-tree</span>`, "High write throughput, ranges, compression", "Reads may touch several files. Compaction needs tuning", "RocksDB, Cassandra, HBase"],
+        [`<span style="overflow-wrap:normal;word-break:normal">B-tree / B+tree</span>`, "Point, range, prefix and ORDER BY queries with predictable latency", "Write amplification from page rewrites. Random-key inserts", "PostgreSQL nbtree, InnoDB, SQLite"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Heap + secondary indexes</span>`, "Many indexes sharing one copy of each row", "Each hit needs an extra heap read. Moved rows touch every index", "PostgreSQL, SQL Server heaps"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Clustered</span>`, "Primary-key (PK) lookups and ranges, with the row in the leaf", "Secondary lookups take two descents. A wide PK bloats every index", "InnoDB, SQL Server clustered index"],
         [`<span style="overflow-wrap:normal;word-break:normal">Covering (INCLUDE)</span>`, "Hot queries answered from the index alone", "Extra storage and write work", "PostgreSQL 11+ INCLUDE, SQL Server included columns"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Concatenated (composite)</span>`, "Leftmost prefix: equality columns, then a range or sort", "A later column alone (unless skip scan)", "INDEX (last_name, first_name)"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Spatial / multi-dimensional</span>`, "Several ranges at once: map boxes, nearest neighbors", "Plain 1-D ordering", "PostGIS R-tree (GiST); geohash, S2 or H3 cells in a B-tree; Redis GEO"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Full-text (inverted)</span>`, "Terms → postings lists; stemming, synonyms, fuzzy matching", "Frequent single-document updates (segment churn)", "Lucene / Elasticsearch, PostgreSQL GIN"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Vector (approximate nearest neighbor)</span>`, "Similarity search over embeddings", "Exact answers; memory-hungry", "pgvector HNSW / IVFFlat"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Bitmap (analytics)</span>`, "Low-cardinality columns; AND/OR predicates", "High-churn OLTP updates", "Druid and Pinot (Roaring), Oracle bitmap indexes"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Concatenated (composite)</span>`, "Queries using the leftmost prefix: equality columns, then a range or sort", "A query on a later column alone, unless the engine can skip-scan", "INDEX (last_name, first_name)"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Spatial / multi-dimensional</span>`, "Several ranges at once: map boxes and nearest neighbors", "Plain 1-D ordering (one sort key)","PostGIS R-tree (GiST). Geohash, S2 or H3 cells in a B-tree. Redis GEO"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Full-text (inverted)</span>`, "Map terms to postings lists. Support stemming, synonyms and fuzzy matching", "Frequent single-document updates cause segment churn", "Lucene / Elasticsearch, PostgreSQL GIN"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Vector (approximate nearest neighbor)</span>`, "Similarity search over embeddings", "Queries needing exact answers. Uses lots of memory", "pgvector HNSW / IVFFlat"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Bitmap (analytics)</span>`, "Columns with few distinct values. AND/OR predicates", "Frequently updated OLTP data", "Druid and Pinot (Roaring), Oracle bitmap indexes"],
       ],
     },
     {
       title: "Index rules of thumb",
       type: "list",
       items: [
-        "Every index taxes every write that touches its columns; index for real query patterns and drop unused ones (but keep the ones that enforce uniqueness).",
-        "Composite indexes follow the <strong>leftmost-prefix rule</strong>: equality columns first, then the range or sort column. A range on the first column stops the second from narrowing the scan.",
-        "A <strong>covering index</strong> (INCLUDE) avoids the extra hop to the row; in InnoDB every secondary index already carries the primary key.",
-        "Low-cardinality columns (booleans, status) rarely help a B-tree, since the planner prefers a sequential scan, but they are ideal for bitmaps in a column store.",
-        "Two independent ranges (geo) need a space-filling curve (search neighboring cells too) or an R-tree.",
-        "An LSM range scan merges every overlapping sorted run; <strong>Bloom filters only help point lookups</strong>.",
-        "Random primary keys (UUIDv4) scatter B-tree inserts; prefer sequential or time-ordered ids (UUIDv7, ULID) and store UUIDs as 16 bytes, not 36-character strings.",
+        "Every index taxes every write that touches its columns. Index for real query patterns and drop unused ones, but keep those that enforce uniqueness.",
+        "Composite indexes follow the <strong>leftmost-prefix rule</strong>: put equality columns first, then the range or sort column. A range on the first column stops the second from narrowing the scan.",
+        "A <strong>covering index</strong> (INCLUDE) avoids the extra hop to the row. In InnoDB, every secondary index already carries the primary key.",
+        "Columns with few distinct values, such as booleans or status, rarely help a B-tree because the planner prefers a sequential scan. They are ideal for bitmaps in a column store.",
+        "Two independent ranges, as in geo queries, need a space-filling curve or an R-tree. With a space-filling curve, search neighboring cells too.",
+        "An LSM range scan merges every overlapping sorted run. <strong>Bloom filters only help point lookups</strong>.",
+        "Random primary keys (UUIDv4) scatter B-tree inserts. Prefer sequential or time-ordered ids (UUIDv7, ULID). Store UUIDs as 16 bytes, not 36-character strings.",
       ],
     },
     {
@@ -477,13 +477,13 @@ DDIA.registerChapter({
       title: "Row-oriented vs column-oriented",
       type: "list",
       items: [
-        "<strong>Row-oriented</strong>: all fields of one record together. Great for \"load this user and all their fields\"; <strong>point lookups of whole rows favor row stores</strong>.",
-        "<strong>Column-oriented</strong>: all values of one field together, every column file in the same row order. Great for \"SUM(revenue) over 100 billion rows\".",
+        "<strong>Row-oriented</strong>: all fields of one record are stored together. Great for \"load this user and all their fields\". <strong>Point lookups of whole rows favor row stores</strong>.",
+        "<strong>Column-oriented</strong>: all values of one field are stored together. Every column file uses the same row order. Great for \"SUM(revenue) over 100 billion rows\".",
         "A column store reads only the columns the query uses: 3 of 100 columns ≈ 33x less I/O.",
-        "Compression is often several times over raw, much more for sorted low-cardinality columns; dictionary encoding is the most common technique.",
-        "<strong>The first sort key compresses best</strong> (long runs for RLE); later sort keys help less. Sort whole rows, never one column alone.",
+        "Compression is often several times over raw, and much more for sorted columns with few distinct values. Dictionary encoding is the most common technique.",
+        "<strong>The first sort key compresses best</strong> because it forms long runs for run-length encoding (RLE). Later sort keys help less. Sort whole rows, never one column alone.",
         "<strong>Bitmap AND/OR evaluates WHERE clauses</strong> directly on compressed data, because the columns share row order.",
-        "Writes are buffered and merged in bulk (Vertica WOS/ROS, ClickHouse parts, lakehouse delete files): batch your inserts.",
+        "Writes are buffered and merged in bulk, as with Vertica WOS/ROS, ClickHouse parts and lakehouse delete files. Batch your inserts.",
         "<strong>Cassandra/HBase column families are NOT column-oriented storage</strong>: a row's columns are stored together with its key.",
       ],
     },
@@ -492,14 +492,14 @@ DDIA.registerChapter({
       type: "table",
       headers: ["Encoding", "How it works", "Works best on", "Where you see it"],
       rows: [
-        [`<span style="overflow-wrap:normal;word-break:normal">Dictionary</span>`, "Replace each value with a small integer code into a per-column or per-chunk dictionary", "Strings with modest cardinality (country, status)", "Parquet, ORC, ClickHouse LowCardinality"],
-        [`<span style="overflow-wrap:normal;word-break:normal">Bitmap</span>`, "One bitmap per distinct value, one bit per row", "Low cardinality; WHERE via bitwise AND/OR", "Druid and Pinot (Roaring), Oracle bitmap indexes"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Dictionary</span>`, "Replace each value with a small integer code into a per-column or per-chunk dictionary", "Strings with a modest number of distinct values (country, status)", "Parquet, ORC, ClickHouse LowCardinality"],
+        [`<span style="overflow-wrap:normal;word-break:normal">Bitmap</span>`, "One bitmap per distinct value, one bit per row", "Columns with few distinct values. Evaluate WHERE with bitwise AND/OR", "Druid and Pinot (Roaring), Oracle bitmap indexes"],
         [`<span style="overflow-wrap:normal;word-break:normal">Run-length (RLE)</span>`, "Store (value, run length) pairs", "Sorted columns; sparse bitmaps", "Vertica, Parquet's RLE/bit-packing hybrid"],
         [`<span style="overflow-wrap:normal;word-break:normal">Delta / frame-of-reference</span>`, "Store differences from the previous value or from a base", "Timestamps, ids, sorted numbers", "ClickHouse Delta/DoubleDelta, Parquet DELTA_BINARY_PACKED"],
         [`<span style="overflow-wrap:normal;word-break:normal">Bit-packing</span>`, "Use only as many bits as the value range needs", "Small integers, e.g. dictionary codes", "Parquet, ORC"],
         [`<span style="overflow-wrap:normal;word-break:normal">General-purpose codec</span>`, "LZ4, Zstd or Snappy applied on top of the above", "Everything", "Parquet, ORC, ClickHouse"],
       ],
-      note: "Ratios depend on the data: usually several times over raw, orders of magnitude only for sorted low-cardinality columns.",
+      note: "Ratios depend on the data. Compression is usually several times over raw. Orders of magnitude are possible only for sorted columns with few distinct values.",
     },
     {
       title: "Precomputing aggregates",
@@ -511,14 +511,14 @@ DDIA.registerChapter({
         [`<span style="overflow-wrap:normal;word-break:normal">Data cube</span>`, "Aggregates for every combination of chosen dimensions (2^d group-bys)", "Rebuilt or incrementally updated", "Only those dimensions and decomposable aggregates"],
         [`<span style="overflow-wrap:normal;word-break:normal">Ingest-time rollup</span>`, "Pre-aggregated rows by truncated time + dimensions", "Real time", "Raw detail is gone (e.g. Druid rollup)"],
       ],
-      note: "Rolls up: SUM, COUNT, MIN, MAX (AVG = SUM / COUNT). Doesn't: median, percentiles, exact COUNT DISTINCT; use sketches (HyperLogLog, t-digest).",
+      note: "Rolling up means combining per-cell results into bigger totals. SUM, COUNT, MIN and MAX roll up, and AVG = SUM / COUNT. Median, percentiles and exact COUNT DISTINCT don't roll up; use sketches such as HyperLogLog and t-digest.",
     },
     {
       title: "Choosing a storage engine",
       type: "list",
       items: [
         "<strong>Transactional OLTP, mostly point reads and short ranges, predictable p99</strong> → B-tree (PostgreSQL, InnoDB).",
-        "<strong>Sustained heavy writes, large datasets, compression or SSD endurance matters</strong> → LSM (RocksDB, Cassandra, ScyllaDB). Leveled for read-heavy or space-sensitive data, tiered for write-heavy, time-window for TTL'd time series.",
+        "<strong>Sustained heavy writes, large datasets, compression or SSD endurance matters</strong> → LSM (RocksDB, Cassandra, ScyllaDB). Choose leveled for read-heavy or space-sensitive data, tiered for write-heavy data, and time-window for TTL'd time series.",
         "<strong>Large values (KB and up) in an LSM</strong> → key-value separation (RocksDB BlobDB, TiKV Titan, Badger).",
         "<strong>Exact-key lookups, keys fit in RAM</strong> → hash log (Bitcask) or an in-memory store (Redis).",
         "<strong>Analytics: many rows, few columns</strong> → column store (warehouse, ClickHouse, DuckDB, Parquet on object storage).",
@@ -530,16 +530,16 @@ DDIA.registerChapter({
       title: "Numbers to remember",
       type: "list",
       items: [
-        "HDD random write = seek + rotation, several ms (~100–200/s per disk); sequential 100+ MB/s.",
+        "An HDD random write costs a seek plus rotation, taking several ms (~100–200/s per disk). Sequential writes reach 100+ MB/s.",
         "Scanning a 50 GB log at ~500 MB/s ≈ 100 s per read: why logs need indexes.",
         "Page sizes: 4 KB (SQLite default, the traditional size), 8 KB (PostgreSQL, SQL Server), 16 KB (InnoDB default).",
-        "B-tree branching factor in the hundreds, depth 3–4; 4 levels × b = 500 × 4 KB pages = 256 TB.",
-        "B-tree pages ≈ 69% full on average under random inserts; InnoDB ≈ 15/16 for sequential inserts, 1/2 to 15/16 for random; PostgreSQL B-tree fillfactor 90%.",
-        "Bloom filter ≈ 9.6 bits/key and k ≈ 7 for 1%; 1 billion keys ≈ 1.2 GB.",
-        "Leveled compaction ≈ 10x size per level; 10–30x total write amplification commonly reported.",
-        "RocksDB defaults: 64 MB memtable; L0 compaction at 4 files, slowdown at 20, stop at 36.",
-        "Cassandra: <code>gc_grace_seconds</code> = 864,000 (10 days); tombstone warn at 1,000 and abort at 100,000 per query; commit log fsync every 10 s in the default periodic mode.",
-        "Elasticsearch refresh every 1 s by default (near real-time search).",
+        "B-trees have a branching factor in the hundreds and depth 3–4. With b = 500 children per page, four levels of 4 KB pages address 256 TB.",
+        "B-tree pages are ≈ 69% full on average under random inserts. InnoDB reaches ≈ 15/16 for sequential inserts, and 1/2 to 15/16 for random inserts. PostgreSQL B-tree fillfactor is 90%.",
+        "A Bloom filter needs ≈ 9.6 bits/key and k ≈ 7 for 1%. 1 billion keys ≈ 1.2 GB.",
+        "Leveled compaction grows ≈ 10x in size per level. A total write amplification of 10–30x is commonly reported.",
+        "RocksDB defaults: 64 MB memtable. L0 compaction starts at 4 files, slows writes at 20, and stops writes at 36.",
+        "Cassandra: <code>gc_grace_seconds</code> = 864,000 (10 days). Tombstones warn at 1,000 and abort at 100,000 per query. The commit log fsyncs every 10 s in the default periodic mode.",
+        "Elasticsearch refreshes every 1 s by default, enabling near real-time search.",
         "Redis AOF with <code>appendfsync everysec</code> (the default): up to ~1 s of writes lost in a crash.",
         "ClickHouse sparse index: one entry per 8,192-row granule.",
         "Columnar I/O: 3 of 100 columns ≈ 33x less data read.",
@@ -550,7 +550,7 @@ DDIA.registerChapter({
       type: "list",
       items: [
         "<strong>LSM-trees always write less than B-trees</strong>: leveled compaction can rewrite data 10–30 times; it depends on the workload.",
-        "<strong>B-trees can't compress</strong>: InnoDB has page compression, and WiredTiger compresses blocks (snappy by default) and index keys (prefix compression). LSMs just compress better.",
+        "<strong>B-trees can't compress</strong>: InnoDB has page compression. WiredTiger compresses blocks with snappy by default, and index keys with prefix compression. LSMs just compress better.",
         "<strong>Bloom filters speed up range scans</strong>: they only help point lookups.",
         "<strong>Bloom filters can give false negatives</strong>: never; only false positives.",
         "<strong>DELETE frees space immediately</strong>: in an LSM it writes a tombstone that lives until compaction (and gc_grace).",
@@ -575,20 +575,21 @@ DDIA.registerChapter({
       q: "If indexes make reads faster, why not index every column?",
       diff: "easy",
       section: "log-and-hash-index",
-      a: `<p>Because <strong>an index is derived data that writes must maintain</strong>. It speeds up the reads that use it and taxes every write that touches its columns.</p>
+      a: `<p><strong>An index is derived data, and every write has to keep it up to date.</strong> It speeds up the reads that use it and taxes every write that touches its columns.</p>
 <ul>
-<li><strong>Write cost</strong>: every insert and delete updates every index, and so does every update that changes an indexed column. In PostgreSQL it's worse: any update that can't be HOT (heap-only tuple) writes the new row version to a new location, so it adds an entry to <em>every</em> index on the table. Each index change also goes through the WAL.</li>
-<li><strong>Resources</strong>: more disk, and more buffer-pool memory competing with hot table pages; contention on hot index pages; bigger backups and more replication traffic; more plans for the optimizer to weigh.</li>
-<li><strong>Many indexes don't even help</strong>: on a low-selectivity column (a boolean, a three-value status), reading a large share of the table through an index costs a random read per row, which is slower than a sequential scan, so the planner ignores the index. (In a column store, by contrast, low-cardinality columns are exactly what bitmap encoding handles best.)</li>
+<li><strong>Write cost</strong>: every insert and delete updates every index, and so does every update that changes an indexed column. In PostgreSQL it's worse. An update that can't use HOT (heap-only tuple) puts the new row version in a new location, so it adds an entry to <em>every</em> index on the table. Each index change also goes through the write-ahead log (WAL).</li>
+<li><strong>Resources</strong>: indexes take up disk space and compete with frequently used table pages for room in the buffer pool. Busy index pages can also become a point of contention. More indexes mean bigger backups, more replication traffic and more plans for the optimizer to consider.</li>
+<li><strong>Many indexes don't even help</strong>: take a low-selectivity column such as a boolean or a status with three values. A filter on it matches a large share of the table, so reading through the index costs a random read per row. That is slower than a sequential scan, so the planner ignores the index. In a column store, by contrast, columns with few distinct values are what bitmap encoding handles best.</li>
 </ul>
-<p><strong>What to do instead</strong>: index for real query patterns. Find the slow queries (slow-query log, <code>pg_stat_statements</code>) and read their <code>EXPLAIN</code> plans. Build composite indexes that match WHERE + ORDER BY, add covering columns (INCLUDE) for the hottest queries, and periodically drop unused indexes, e.g. <code>idx_scan = 0</code> in PostgreSQL's <code>pg_stat_user_indexes</code>. Check replicas before dropping, since usage statistics are per server, and keep indexes that enforce uniqueness even if they are never scanned.</p>`,
+<p><strong>Index for real queries.</strong> Find slow queries in the slow-query log or <code>pg_stat_statements</code>, then read their <code>EXPLAIN</code> plans. Build composite indexes that match WHERE and ORDER BY. Add covering columns with INCLUDE for the busiest queries.</p>
+<p>Periodically check for unused indexes, for example <code>idx_scan = 0</code> in PostgreSQL's <code>pg_stat_user_indexes</code>. Check replicas before dropping anything: each server tracks its own usage. Keep indexes that enforce uniqueness, even if nothing scans them.</p>`,
       followups: [
         "When will the planner ignore an index you created?",
         "How would you find and safely remove unused indexes?",
       ],
       pitfalls: [
-        "'Indexes only cost disk space'",
-        "Forgetting that updates and deletes, not just inserts, pay for every index",
+        "Counting only the disk space an index uses",
+        "Counting inserts but overlooking the work updates and deletes do to maintain indexes",
       ],
     },
     {
@@ -596,46 +597,47 @@ DDIA.registerChapter({
       q: "When would you use a hash index instead of a B-tree?",
       diff: "easy",
       section: "log-and-hash-index",
-      a: `<p>A <strong>hash index</strong> finds an exact key in O(1) expected time but throws away ordering. A <strong>B-tree</strong> keeps keys sorted and costs O(log n) page reads, which in practice is 1–2 disk reads because the upper levels are cached. So the asymptotic difference rarely matters; ordering does.</p>
+      a: `<p>A <strong>hash index</strong> finds an exact key in O(1) expected time, but it throws away ordering. A <strong>B-tree</strong> keeps keys sorted and takes O(log n) page reads. In practice that's 1–2 disk reads because the upper levels are cached. So the difference in lookup cost rarely matters. Ordering does.</p>
 <ul>
-<li><strong>What a hash index can't do</strong>: range queries (<code>created_at &gt; ?</code>), ORDER BY, prefix matches (<code>LIKE 'abc%'</code>), MIN/MAX. Hashing scatters neighboring keys, so a range becomes one lookup per possible key. Growing an on-disk hash table means rehashing, and Bitcask-style designs need every key in RAM.</li>
-<li><strong>What a B-tree gives you</strong>: one structure that serves equality, ranges, prefixes and sorting with predictable latency, which is why it is the default index almost everywhere.</li>
+<li>A hash index can't serve range queries like <code>created_at &gt; ?</code>, ORDER BY, prefix matches like <code>LIKE 'abc%'</code>, or MIN/MAX. Hashing scatters neighboring keys, so a range becomes one lookup per possible key. Growing an on-disk hash table means rehashing. Bitcask-style designs need every key in RAM.</li>
+<li>A B-tree handles exact matches, ranges, prefixes and sorting with predictable latency. That's why it's the default index almost everywhere.</li>
 </ul>
-<p><strong>When hash wins</strong>: pure key-value access with keys that fit in memory (Bitcask, Redis's main dictionary, MySQL's MEMORY engine), and inside query execution, where a hash join builds a temporary in-memory hash table. PostgreSQL hash indexes have been crash-safe since version 10 (2017). Because they store only a 4-byte hash code, they can be smaller than a B-tree for long keys such as URLs, but they serve equality only.</p>
+<p><strong>When hash wins</strong>: lookups by key alone, with keys that fit in memory. Examples include Bitcask, Redis's main dictionary and MySQL's MEMORY engine. Hash joins also build temporary hash tables in memory while a query runs.</p>
+<p>PostgreSQL hash indexes have been crash-safe since version 10 (2017). They store only a 4-byte hash code and can be smaller than a B-tree for long keys like URLs. They still only serve exact matches.</p>
 <p>To keep the log's cheap writes <em>and</em> get ordering, sort the segments: that is the SSTable and LSM-tree idea.</p>`,
       followups: [
         "Why can't a hash index answer WHERE created_at > ?",
         "What does an SSTable give you that a Bitcask segment doesn't?",
       ],
       pitfalls: [
-        "Assuming O(1) beats O(log n) in practice; the real cost is disk reads, and both are about one",
+        "Assuming O(1) beats O(log n) in practice. What matters is disk reads, and both take about one.",
         "Forgetting that a hash index can't serve ORDER BY or ranges",
       ],
     },
 
     {
       id: "q-design-log-kv",
-      q: "Design a durable key-value store for video view counters: tens of thousands of increments per second, a few million distinct keys, reads by key only. Start simple.",
+      q: "Start simple: design a durable key-value store for video view counters. It needs tens of thousands of increments per second, a few million distinct keys, and reads by key only.",
       diff: "medium",
       section: "log-and-hash-index",
-      a: `<p>Start from the access pattern: <strong>a very high write rate, a key set small enough for RAM, point reads only</strong>. That is exactly the case an append-only log with an in-memory hash index (Bitcask's design) handles best.</p>
+      a: `<p>Start from the access pattern: a very high write rate, keys that fit in RAM, and point reads only. That is exactly what <strong>an append-only log with an in-memory hash index</strong> handles best. This is Bitcask's design.</p>
 <ul>
-<li><strong>Data files</strong>: every write appends a record (key, value, length prefix, CRC) to the active segment file. Nothing is ever overwritten, so writes are sequential however random the keys are.</li>
-<li><strong>Index</strong>: a hash map in RAM from key to (file, offset, size) of the newest record. A read is one hash lookup plus at most one disk read, often none thanks to the page cache. An increment reads the current value through the map and appends the new one; a single writer thread serializes increments, so none are lost to races.</li>
-<li><strong>Space</strong>: when the active segment reaches a size limit it is closed. A background merge rewrites closed segments keeping only each key's newest record, then switches readers to the new file and deletes the old ones. Deletes append a tombstone.</li>
-<li><strong>Durability</strong>: say what an acknowledged increment survives. An fsync per write is safe but slow; group commit, or an fsync every few milliseconds, trades a small loss window for throughput, which is often acceptable for view counts.</li>
-<li><strong>Restart</strong>: the map is lost on a crash. Rebuild it by scanning every segment, or much faster from <strong>hint files</strong> (each merged file's keys and offsets) written during merges. A torn final record fails its CRC and is dropped; it was never acknowledged.</li>
+<li><strong>Data files</strong>: each write appends a record to the active segment file. A record includes the key, value, length prefix and a checksum called a CRC. Nothing gets overwritten, so writes stay sequential even when the keys are random.</li>
+<li><strong>Index</strong>: a hash map in RAM records the file, offset and size of the newest record for each key. A read takes one hash lookup and at most one disk read, often none thanks to the page cache. For an increment, look up the current value and append the new one. One writer thread handles increments in order, so races can't lose any.</li>
+<li><strong>Space</strong>: close the active segment when it reaches its size limit. Merge closed segments in the background, keeping only the newest record for each key. Switch readers to the new file before deleting the old ones. A delete appends a tombstone, a record that marks a key as deleted.</li>
+<li><strong>Durability</strong>: say what an acknowledged increment survives. An fsync per write is safe but slow. Group commit or an fsync every few milliseconds trades a small window of possible data loss for throughput. That's often acceptable for view counts.</li>
+<li><strong>Restart</strong>: a crash wipes the map. Rebuild it by scanning every segment, or save time with <strong>hint files</strong>. The merge writes these files with the keys and offsets for each merged file. Drop a torn final record when it fails its CRC check. It was never acknowledged.</li>
 </ul>
-<p><strong>Back of the envelope</strong>: 50,000 increments/s × ~50 bytes ≈ 2.5 MB/s of appends, trivial for sequential I/O. The live data is a few million keys × ~50 bytes, a few hundred MB, so the map fits in memory easily, and merges keep the garbage bounded.</p>
-<p><strong>State the limits</strong>: every key must fit in RAM, and there are no range queries, so "top 100 videos this week" needs another structure (a sorted index or a separate aggregation job). If the key set outgrows memory or ranges matter, sort the segments: SSTables and an LSM-tree.</p>`,
+<p><strong>Back of the envelope</strong>: 50,000 increments/s × ~50 bytes ≈ 2.5 MB/s of appends, an easy rate for sequential I/O. A few million keys × ~50 bytes gives a few hundred MB of live data. The map fits easily in memory, and merges stop old data from piling up.</p>
+<p><strong>Limits</strong>: every key must fit in RAM, and the store can't answer range queries. For "top 100 videos this week", use a sorted index or a separate aggregation job. If the keys outgrow memory or you need ranges, sort the segments into SSTables and use an LSM-tree.</p>`,
       followups: [
-        "How does the store restart quickly after a crash? (hint files instead of scanning every segment)",
+        "How do hint files speed up a restart compared with scanning every segment?",
         "What would you change to support 'top videos by views'?",
-        "How do you avoid an fsync per increment, and what does that risk?",
+        "How can you avoid an fsync per increment? What could you lose?",
       ],
       pitfalls: [
-        "Overwriting values in place in the data file (random writes, torn records)",
-        "Never saying how space is reclaimed or how the index is rebuilt after a restart",
+        "Overwriting values in place, which means random writes and can leave torn records",
+        "Leaving out how to reclaim space or rebuild the index after a restart",
         "Proposing an on-disk hash table without addressing its random I/O and resizing cost",
       ],
     },
@@ -645,38 +647,40 @@ DDIA.registerChapter({
       q: "Walk me through what happens when I insert a row into a Cassandra-style LSM database.",
       diff: "hard",
       section: "sstables-and-lsm-trees",
-      a: `<p>The client sends the write to a <strong>coordinator</strong> node, which forwards it to every replica of the partition and waits for as many acknowledgments as the consistency level requires (Chapter 5). On each replica the storage engine does this:</p>
+      a: `<p>Each replica logs the write and adds it to a sorted structure in memory. The client sends the write to a <strong>coordinator</strong>, which forwards it to every replica of the partition. The coordinator waits for as many acknowledgments as the consistency level requires (Chapter 5). Here's what each replica does:</p>
 <ol>
-<li><strong>Append to the commit log</strong> (Cassandra's WAL). It's a sequential append, with no page read and no in-place update.</li>
-<li><strong>Insert into the memtable</strong>, a sorted in-memory structure per table (a concurrent skip list; Cassandra 5.0 added trie-based memtables), ordered by partition key and clustering columns.</li>
-<li><strong>Acknowledge.</strong> Be precise about durability here. In the default <code>commitlog_sync: periodic</code> mode, the commit log is fsynced every 10 seconds and the replica acknowledges <em>before</em> that sync. A power loss on one node can therefore lose its last few seconds of writes, and durability relies on the other replicas. <code>batch</code> or <code>group</code> mode fsyncs before acknowledging, at a latency cost.</li>
-<li><strong>Flush</strong>: when memtable memory crosses a threshold, or the commit log grows too large, the memtable is written sequentially as an immutable <strong>SSTable</strong>: a data file plus a partition index, a Bloom filter, compression metadata and statistics such as min/max timestamps. Commit-log segments whose data has all been flushed are recycled.</li>
-<li><strong>Compaction</strong> later merges SSTables using the table's strategy (size-tiered, leveled, time-window, or unified in 5.0). It keeps the newest version of each cell and purges tombstones once they are older than <code>gc_grace_seconds</code> and no older data they shadow remains in other SSTables.</li>
+<li><strong>Append to the commit log</strong> (Cassandra's write-ahead log, or WAL). It's a sequential append, with no page read and no in-place update.</li>
+<li><strong>Insert into the memtable</strong>, a sorted in-memory structure for each table. It orders data by partition key and clustering columns. Cassandra uses a concurrent skip list and added trie-based memtables in 5.0.</li>
+<li><strong>Acknowledge.</strong> In the default <code>commitlog_sync: periodic</code> mode, Cassandra fsyncs the commit log every 10 seconds. The replica acknowledges <em>before</em> that sync. If a node loses power, it can lose its last few seconds of writes, so durability depends on the other replicas. In <code>batch</code> or <code>group</code> mode, the replica calls fsync before it acknowledges, which adds latency.</li>
+<li><strong>Flush.</strong> When the memtable uses too much memory or the commit log grows too large, Cassandra writes the memtable out sequentially. The result is an immutable <strong>SSTable</strong>. It includes a data file, a partition index, a Bloom filter, compression metadata and stats like minimum and maximum timestamps. Cassandra recycles commit-log segments once all their data has been flushed.</li>
+<li><strong>Compact.</strong> Cassandra later merges SSTables using the table's strategy: size-tiered, leveled, time-window, or unified in 5.0. It keeps the newest version of each cell. It drops tombstones only when they're older than <code>gc_grace_seconds</code> and no other SSTable holds older data they hide.</li>
 </ol>
-<p><strong>The read path</strong> is where Cassandra differs from a pure key-value LSM such as RocksDB. A row's cells can be spread across SSTables written at different times, so a read does <em>not</em> stop at the first SSTable that has the row. It merges cells from the memtable and from every SSTable that may contain the partition (Bloom filters and per-file metadata skip the rest), reconciles them by timestamp (last write wins per cell), and lets tombstones hide older cells. Writes are cheap because nothing is read or overwritten; reads get slower (read amplification) when compaction falls behind and a partition is spread over many files.</p>`,
+<p><strong>Reads</strong> work differently here than in a pure key-value LSM such as RocksDB. A row's cells can be spread across SSTables written at different times. A read does <em>not</em> stop at the first SSTable that has the row.</p>
+<p>Cassandra merges cells from the memtable and every SSTable that might contain the partition. Bloom filters and per-file metadata rule out the rest. The latest timestamp wins for each cell, and tombstones hide older cells.</p>
+<p>Writes are cheap because Cassandra reads or overwrites nothing. When compaction falls behind, a partition can span many files. Reads slow down because they have more files to check. That's read amplification.</p>`,
       followups: [
         "What does the read path look like, and how do Bloom filters and compaction change it?",
         "What are the durability settings for the commit log?",
       ],
       pitfalls: [
-        "Claiming every write is fsynced before the ack by default",
-        "Saying reads stop at the first SSTable that has the key (true for RocksDB key-value lookups, not for Cassandra rows)",
-        "Calling the memtable a balanced tree as if that were the only option (Cassandra, LevelDB and RocksDB use skip lists)",
+        "Claiming the replica fsyncs every write before it acknowledges by default",
+        "Stopping the read at the first SSTable with the key. That works for RocksDB key-value lookups, not Cassandra rows.",
+        "Assuming the memtable has to be a balanced tree. Cassandra, LevelDB and RocksDB use skip lists.",
       ],
     },
     {
       id: "q-search-near-real-time",
-      q: "Why doesn't a document you just indexed in Elasticsearch show up in search results immediately, and why is updating a document relatively expensive?",
+      q: "Why doesn't a newly indexed Elasticsearch document show up in search right away? Why is updating a document relatively expensive?",
       diff: "medium",
       section: "sstables-and-lsm-trees",
-      a: `<p>Because <strong>Lucene, the engine under Elasticsearch, is log-structured</strong>, much like an LSM-tree.</p>
+      a: `<p>New documents have to wait for a <strong>refresh</strong>, and updates rewrite the whole document. That's because Lucene, the engine under Elasticsearch, is log-structured, much like an LSM-tree.</p>
 <ul>
-<li><strong>Visibility (refresh)</strong>: new documents are buffered in memory and become searchable only when a <em>refresh</em> writes them into a new immutable segment, every 1 second by default. That gap is why Elasticsearch calls itself "near real-time".</li>
-<li><strong>Durability (flush and translog)</strong>: a refreshed segment isn't necessarily fsynced. Making segments durable is a Lucene commit, which Elasticsearch calls a <em>flush</em>. Until then the <strong>translog</strong> plays the role of a WAL; by default it is fsynced before each indexing request is acknowledged. Refresh is about visibility, flush about durability: don't conflate them.</li>
-<li><strong>Updates</strong>: segments are never modified. An update marks the old document as deleted in its segment (a tombstone-like bit) and indexes the <em>whole</em> new version into a new segment, even if one field changed.</li>
-<li><strong>Merges</strong>: background merges combine small segments and physically drop deleted documents, much like LSM compaction. Each segment has its own sorted term dictionary and postings lists, so a search consults every segment and merges the results; too many small segments slow searches down.</li>
+<li><strong>Visibility</strong>: Lucene buffers new documents in memory. They become searchable only when a <em>refresh</em> writes them into a new immutable segment. By default that happens every 1 second. That gap is why Elasticsearch calls itself "near real-time".</li>
+<li><strong>Durability</strong>: a refreshed segment isn't necessarily fsynced. A Lucene commit makes segments durable, and Elasticsearch calls that a <em>flush</em>. Until then the <strong>translog</strong> is the write-ahead log (WAL). By default Elasticsearch fsyncs it before acknowledging each indexing request. Refresh makes documents visible. Flush makes segments durable.</li>
+<li><strong>Updates</strong>: segments are never modified. Lucene marks the old document as deleted in its segment with a bit, like a tombstone. It indexes the <em>whole</em> new version into a new segment, even if only one field changed.</li>
+<li><strong>Merges</strong>: background merges combine small segments and physically drop deleted documents, much like LSM compaction. Each segment has its own sorted term dictionary and postings lists. A search checks every segment and merges the results. Too many small segments slow searches down.</li>
 </ul>
-<p><strong>Practical consequences</strong>: if a test needs to see a document right away, call refresh explicitly or use <code>refresh=wait_for</code>, and don't tune the interval down globally. For a large bulk reindex, lengthen or disable the refresh interval (and often drop replicas temporarily), then let merges catch up. Avoid modeling hot counters as frequently updated documents.</p>`,
+<p>If a test needs to see a document right away, call refresh explicitly or use <code>refresh=wait_for</code>. Don't shorten the interval globally. For a large bulk reindex, lengthen or disable the refresh interval. It often helps to drop replicas temporarily, then let merges catch up. Avoid storing busy counters as documents you update frequently.</p>`,
       followups: [
         "How is a Lucene index like an LSM-tree, and how is it different?",
         "What would you tune for a large bulk reindex?",
@@ -690,21 +694,21 @@ DDIA.registerChapter({
     // --- bloom-filters-and-compaction ---
     {
       id: "q03",
-      q: "What is a Bloom filter and why do LSM-trees use them?",
+      q: "What is a Bloom filter, and why does an LSM-tree use one?",
       diff: "medium",
       section: "bloom-filters-and-compaction",
-      a: `<p>A <strong>Bloom filter</strong> is a compact probabilistic set: an m-bit array plus k hash functions. Adding a key sets k bits; a query checks the same k bits. <strong>Any 0 means "definitely not present"; all 1s mean "maybe present"</strong>. False positives happen; false negatives never do.</p>
-<p><strong>Why LSM-trees need them</strong>: a point read checks the memtable, then SSTables from newest to oldest. The worst case is a key that doesn't exist (is this username taken? have I processed this event id?), which costs a disk read in every SSTable. With one filter per SSTable in memory, the engine skips almost every file that can't contain the key, so a lookup costs about one disk read.</p>
+      a: `<p>A <strong>Bloom filter</strong> tells an LSM-tree which files definitely don't have a key. It's a compact way to test whether a key is in a set, using an m-bit array and k hash functions. Adding a key sets k bits, and a lookup checks the same k bits. Any 0 means "definitely not present". All 1s mean "maybe present": false positives happen, but false negatives never do.</p>
+<p>A read by key checks the memtable first, then SSTables from newest to oldest. Without filters, a missing key is the worst case: one disk read in every SSTable. Think of checking whether a username is taken or whether you've already processed an event ID. With one filter per SSTable in memory, the engine skips almost every file without the key. A lookup costs about one disk read.</p>
 <ul>
-<li><strong>Sizing</strong>: about 10 bits per key with k ≈ 7 gives roughly 1% false positives (exactly 1% needs ≈ 9.6 bits per key). 1 billion keys at 1% is about 1.2 GB of RAM.</li>
+<li><strong>Sizing</strong>: about 10 bits per key with k ≈ 7 gives roughly 1% false positives. For exactly 1%, you need ≈ 9.6 bits per key. For 1 billion keys at 1%, that's about 1.2 GB of RAM.</li>
 <li><strong>A false positive</strong> costs one wasted read, never a wrong answer.</li>
-<li><strong>No deletions</strong>: clearing a bit could clear another key's bit and create a false negative. LSM engines don't need deletes: SSTables are immutable, and compaction builds a fresh filter for each new file.</li>
-<li><strong>Tombstoned keys are added to the filter</strong> like live keys. Otherwise a read would skip the file holding the tombstone and return an older, deleted value from a lower level.</li>
-<li><strong>Range scans get nothing</strong>: a scan must merge every overlapping sorted run (memtable, L0 files, one file per level). Only per-file min/max keys, or prefix filters when the range shares a key prefix, can rule files out.</li>
+<li><strong>No deletions</strong>: clearing a bit could clear one that another key shares, causing a false negative. LSM engines don't need to delete from filters. SSTables never change, and compaction builds a fresh filter for each new file.</li>
+<li>Add <strong>tombstoned keys</strong> to the filter just like live keys. Otherwise a read can skip the file with the delete marker and return an older, deleted value from a lower level.</li>
+<li><strong>Range scans</strong> don't benefit from ordinary Bloom filters. A scan must merge every overlapping sorted run: the memtable, L0 files and one file per level. Only each file's min/max keys can rule it out, or prefix filters if the range shares a key prefix.</li>
 </ul>`,
       followups: [
-        "Size a filter for 1B keys at 1%",
-        "Why can't you delete from it?",
+        "How big is a filter for 1B keys at a 1% false-positive rate?",
+        "Why can't you delete a key from the filter?",
       ],
       pitfalls: [
         "Claiming false negatives are possible",
@@ -714,52 +718,54 @@ DDIA.registerChapter({
     },
     {
       id: "q-bloom-sizing",
-      q: "Size a Bloom filter for 1 billion keys with a 1% false-positive rate. How much memory, and how many hash functions? What happens if you only have half that memory?",
+      q: "For 1 billion keys and a 1% false-positive rate, how much memory does a Bloom filter need? How many hash functions? What if you only have half that memory?",
       diff: "medium",
       section: "bloom-filters-and-compaction",
-      a: `<p>Use the standard formulas, with n keys, m bits, k hash functions and target false-positive rate p:</p>
+      a: `<p>Budget about <strong>1.2 GB and 7 hash functions</strong>. In the formulas below, n is the number of keys, m is the number of bits, k is the number of hash functions, and p is the target false-positive rate.</p>
 <ul>
 <li><strong>Bits per key</strong>: m/n = −ln p / (ln 2)² = 4.61 / 0.48 ≈ <strong>9.6</strong> for p = 1%.</li>
 <li><strong>Memory</strong>: 9.6 bits × 10⁹ keys ≈ 9.6 Gbit ≈ <strong>1.2 GB</strong>.</li>
-<li><strong>Hash functions</strong>: optimal k = (m/n) · ln 2 ≈ 9.6 × 0.69 ≈ 6.6, so <strong>7</strong>. In practice engines derive the k probe positions from one or two hash values (double hashing) instead of computing seven independent hashes.</li>
+<li><strong>Hash functions</strong>: optimal k = (m/n) · ln 2 ≈ 9.6 × 0.69 ≈ 6.6, so <strong>7</strong>. Engines don't usually compute seven independent hashes. They use one or two hash values to work out the k bit positions, a technique called double hashing.</li>
 </ul>
-<p><strong>With half the memory</strong> (≈ 4.8 bits per key), plug into p ≈ (1 − e^(−kn/m))^k:</p>
+<p><strong>With half the memory</strong>, or ≈ 4.8 bits per key, use p ≈ (1 − e^(−kn/m))^k:</p>
 <ul>
-<li>Re-tune k to ≈ 3: about <strong>10%</strong>. A handy rule: every ~4.8 bits per key buys a 10x lower rate, so halving the budget costs 10x.</li>
-<li>Keep k = 7: about <strong>16%</strong>, worse, because more hash functions fill a smaller array faster.</li>
+<li>Retune k to ≈ 3 and the rate rises to about <strong>10%</strong>. As a rule of thumb, every ~4.8 extra bits per key cuts the rate by 10x. Halving this budget raises it by 10x.</li>
+<li>Keep k = 7 and the rate is about <strong>16%</strong>, which is worse. More hash functions fill the smaller array faster.</li>
 </ul>
-<p><strong>What it means in an LSM engine</strong>: a false positive costs one wasted disk read, and false negatives never happen, so even a 10% filter saves 90% of the disk reads for missing keys. There is one filter per SSTable, rebuilt whenever compaction writes a new file, and filters only help while they're in RAM (RocksDB can keep or pin them in its block cache). When memory is tight, spend fewer bits on the bottom level, which holds most of the keys and is the last place a lookup checks. RocksDB's <code>optimize_filters_for_hits</code> drops bottom-level filters entirely for workloads where most looked-up keys exist.</p>`,
+<p>In an LSM engine, a false positive costs one wasted disk read. False negatives never happen. Even a 10% filter saves 90% of the disk reads for missing keys.</p>
+<p>The engine builds one filter per SSTable each time compaction writes a new file. Filters only help while they're in RAM. RocksDB can keep them in its block cache or pin them there.</p>
+<p>When memory is tight, spend fewer bits on the bottom level. It holds most of the keys and is the last place a lookup checks. RocksDB's <code>optimize_filters_for_hits</code> drops those filters entirely when most looked-up keys exist.</p>`,
       followups: [
         "Why can't you delete keys from a standard Bloom filter?",
         "Why does an LSM engine keep one filter per SSTable instead of one global filter?",
-        "When is a Bloom filter useless? (range scans; workloads where nearly every key exists)",
+        "Why is a filter of little use for range scans or when nearly every key you look up exists?",
       ],
       pitfalls: [
         "Saying Bloom filters can give false negatives",
         "Forgetting the filter must fit in memory",
-        "Using k = 1 'for speed' without noticing the much higher false-positive rate",
+        "Using k = 1 to save time without accounting for the much higher false-positive rate",
       ],
     },
     {
       id: "q-tombstones",
-      q: "Users delete lots of data from your Cassandra- or RocksDB-backed service, but disk usage doesn't drop and some reads get slower. Explain what's happening and how you'd fix it.",
+      q: "Users delete lots of data from a service backed by Cassandra or RocksDB. Disk usage stays the same, and some reads get slower. Why, and how would you fix it?",
       diff: "medium",
       section: "bloom-filters-and-compaction",
-      a: `<p><strong>A delete in an LSM-tree is a write.</strong> It appends a tombstone; nothing is erased.</p>
+      a: `<p><strong>A delete in an LSM-tree is a write.</strong> It appends a marker called a tombstone. Nothing gets erased yet, and reads have to skip the deleted entries.</p>
 <ul>
-<li><strong>Why disk doesn't drop</strong>: the old values and the tombstone both stay on disk until compaction merges the files that hold them. Even then, the tombstone can be dropped only once no older copy of the key can exist below it: at the bottom level, or once every overlapping file has been merged. In Cassandra it must also be older than <code>gc_grace_seconds</code> (10 days by default), so that a replica that missed the delete can't resurrect the data during repair. Note that compaction itself needs temporary free space.</li>
-<li><strong>Why reads get slower</strong>: reads must step over tombstones. That's worst for range scans over heavily deleted ranges and for queue-like patterns (insert, read the oldest, delete), where every scan starts by wading through dead entries. Cassandra logs a warning at 1,000 tombstones per query and aborts at 100,000. Discord (2017) hit this with a channel whose messages were nearly all deleted: reads scanned millions of tombstones and caused long GC pauses.</li>
+<li><strong>Why disk usage stays high</strong>: both the old values and the tombstone stay on disk until compaction merges their files. Compaction can drop the marker only when no older copy can exist below it. That happens at the bottom level or once compaction has merged every overlapping file. Cassandra also waits until the marker is older than <code>gc_grace_seconds</code>, which defaults to 10 days. Otherwise, repair could bring back the data from a replica that missed the delete. Compaction itself needs temporary free space.</li>
+<li><strong>Why reads slow down</strong>: reads have to step over tombstones. Range scans through heavily deleted data are especially slow. So are queues that insert, read the oldest item, then delete it: each scan starts with dead entries. Cassandra warns at 1,000 tombstones per query and aborts at 100,000. In 2017, Discord ran into this in a channel where nearly all messages had been deleted. Reads scanned millions of tombstones and caused long garbage collection (GC) pauses.</li>
 </ul>
 <p><strong>Fixes</strong>, roughly in order of preference:</p>
 <ul>
-<li><strong>Model the data so you don't scan deleted ranges</strong>: time-bucketed partitions, and queries that start after the known-deleted region.</li>
-<li><strong>Use TTLs with time-window compaction</strong>, so whole expired files are dropped without rewriting anything.</li>
-<li><strong>Prefer range or partition deletes</strong> over millions of single-row tombstones (RocksDB's <code>DeleteRange</code> writes one range tombstone).</li>
-<li><strong>Tune carefully</strong>: shorten <code>gc_grace_seconds</code> only if repairs reliably finish within it; trigger compaction on the affected tables or ranges when needed, watching disk headroom and I/O impact.</li>
-<li><strong>Monitor</strong> tombstones per read, droppable-tombstone ratios and pending compaction bytes.</li>
+<li>Use time-bucketed partitions and start queries after the region you know has been deleted.</li>
+<li>Use TTLs (expiration times) with time-window compaction. The engine can drop whole expired files without rewriting anything.</li>
+<li>Prefer range or partition deletes to millions of single-row tombstones. RocksDB's <code>DeleteRange</code> writes one range tombstone.</li>
+<li>Shorten <code>gc_grace_seconds</code> only if repairs reliably finish within it. Trigger compaction on affected tables or ranges if needed, and watch the free disk space and I/O load.</li>
+<li>Track tombstones per read, the ratio of tombstones that can be dropped, and bytes awaiting compaction.</li>
 </ul>`,
       followups: [
-        "Why can't Cassandra drop a tombstone right after compaction? (a replica that missed the delete would resurrect the data; Chapter 5)",
+        "How could a replica that missed a delete bring data back if Cassandra dropped its tombstone right after compaction? (Chapter 5)",
         "How does time-window compaction make expiring data cheap?",
       ],
       pitfalls: [
@@ -770,17 +776,18 @@ DDIA.registerChapter({
 
     {
       id: "q-compaction-strategy",
-      q: "Size-tiered or leveled compaction: how would you choose for a given table in Cassandra or RocksDB?",
+      q: "How would you choose between size-tiered and leveled compaction for a table in Cassandra or RocksDB?",
       diff: "medium",
       section: "bloom-filters-and-compaction",
-      a: `<p>Frame it as <strong>which amplification the table can afford</strong>, then match it to the workload.</p>
+      a: `<p>Frame it as <strong>which amplification the table can afford</strong>, then match it to the workload. Size-tiered means fewer rewrites. Leveled means fewer files to check on reads and less disk space.</p>
 <ul>
-<li><strong>Size-tiered</strong> (Cassandra STCS, RocksDB universal): merge several similar-sized SSTables into one bigger file. Each byte is rewritten only a few times (low write amplification), but a key can sit in several overlapping files, so reads check more files and obsolete versions linger (higher space amplification). A big merge needs temporary free space about the size of its inputs, so in the worst case plan for about as much free disk as data.</li>
-<li><strong>Leveled</strong> (LevelDB and RocksDB default, Cassandra LCS): each level below L0 is one sorted run of small non-overlapping files, about 10x larger than the level above. A point read checks at most one file per level and space amplification stays near 1.1x, but each byte is rewritten roughly once per level, along with up to ~10x as much overlapping data, so 10–30x total write amplification is commonly reported.</li>
-<li><strong>Time-window</strong> (Cassandra TWCS): group files by time window and leave closed windows alone, so TTL-expired data is dropped as whole files. Ideal for append-only time series; bad when writes arrive out of order or old rows are updated.</li>
+<li><strong>Size-tiered</strong> (Cassandra STCS, RocksDB universal) merges several SSTables of similar sizes into one bigger file. The engine rewrites each byte only a few times, so write amplification is low. But a key can be in several overlapping files. Reads check more files, and old versions take up space for longer. A big merge needs about as much temporary space as its input files. In the worst case, plan for as much free disk as you have data.</li>
+<li><strong>Leveled</strong> is the default in LevelDB and RocksDB, and Cassandra calls it LCS. Each level below L0 is one sorted run of small, non-overlapping files, and each level is about 10x larger than the one above. A read by key checks at most one file per level, and space amplification stays near 1.1x. The cost is rewrites. Each byte is rewritten roughly once per level, along with up to ~10x as much overlapping data, so 10–30x total write amplification is commonly reported.</li>
+<li><strong>Time-window</strong> (Cassandra TWCS) groups files by time window and leaves closed windows alone. When the TTL expires, the engine can drop whole files. This is ideal for append-only time series but works poorly if writes come out of order or update old rows.</li>
 </ul>
-<p><strong>Choosing</strong>: insert-heavy data that is rarely read or updated (logs, events) → size-tiered. Read-heavy or update-heavy tables with latency targets, or a tight disk budget → leveled, provided the disks have write bandwidth to spare. Time series with a retention TTL → time-window. Cassandra 5.0's Unified Compaction Strategy can be tuned anywhere between tiered and leveled, which turns the choice into a dial rather than a commitment.</p>
-<p><strong>Verify in production</strong>: watch SSTables per read (Cassandra's <code>nodetool tablehistograms</code>), pending compaction bytes, write stalls in RocksDB, disk headroom and p99 latency, and benchmark long enough for compaction to reach steady state.</p>`,
+<p>Pick size-tiered for data you mainly insert and rarely read or update, such as logs and events. Pick leveled for read- or update-heavy tables with latency targets, or when disk space is tight. Make sure there's write bandwidth to spare. For time series with a retention TTL, pick time-window.</p>
+<p>Cassandra 5.0's Unified Compaction Strategy lets you tune anywhere between tiered and leveled. You don't have to commit to one end of that range.</p>
+<p><strong>Verify in production.</strong> Track SSTables per read with Cassandra's <code>nodetool tablehistograms</code>. Watch pending compaction bytes, RocksDB write stalls, free disk space and p99 latency. Run benchmarks long enough for compaction to reach a steady state.</p>`,
       followups: [
         "Why does a size-tiered table need so much free disk?",
         "Why does time-window compaction break down with out-of-order writes?",
@@ -795,22 +802,23 @@ DDIA.registerChapter({
     // --- b-trees ---
     {
       id: "q-why-btree-not-bst",
-      q: "Why do databases index with B-trees rather than binary search trees, and how many disk reads does a lookup in a billion-row table take?",
+      q: "Why do databases use B-trees rather than binary search trees for indexes? How many disk reads does a lookup in a billion-row table take?",
       diff: "easy",
       section: "b-trees",
-      a: `<p>On disk, what a lookup costs is <strong>the number of pages it reads</strong>, not the number of comparisons. Both trees are O(log n); the base of the logarithm is what matters.</p>
+      a: `<p>A B-tree packs hundreds of keys onto each page, so a lookup in a billion-row table usually takes <strong>1–2 disk reads</strong>. On disk, the cost comes from pages read, not comparisons. Both trees are O(log n), but the base of the logarithm determines how many levels you visit.</p>
 <ul>
-<li><strong>Binary search tree</strong>: each node holds one key and two children, so a billion keys need about log₂(10⁹) ≈ 30 levels. Each level is a separate random read: about 30 × 10 ms ≈ 0.3 seconds per lookup on a spinning disk, and each read fetches a whole page to use a few bytes of it.</li>
-<li><strong>B-tree</strong>: each node is a page holding hundreds of keys. With a branching factor of 500, three levels address 125 million pages and four address 62.5 billion, so a billion rows need about <strong>4 levels</strong>.</li>
-<li><strong>Caching does the rest</strong>: with 500 rows per leaf, a billion rows fill 2 million leaves, but everything above them (1 + 8 + 4,000 pages, about 16 MB with 4 KB pages) stays in the buffer pool. A lookup typically costs <strong>1–2 actual disk reads</strong>: the leaf, and perhaps its parent.</li>
+<li><strong>Binary search tree</strong>: each node holds one key and has two children, so a billion keys need about log₂(10⁹) ≈ 30 levels. Each level costs a separate random read. On a spinning disk, that's about 30 × 10 ms ≈ 0.3 seconds per lookup. Each read fetches a whole page just to use a few bytes.</li>
+<li><strong>B-tree</strong>: each node is a page holding hundreds of keys. With a branching factor of 500, three levels address 125 million pages and four address 62.5 billion. That puts a billion rows at about <strong>4 levels</strong>.</li>
+<li><strong>Caching</strong>: with 500 rows per leaf, a billion rows fill 2 million leaves. Everything above them fits in the buffer pool: 1 + 8 + 4,000 pages, or about 16 MB with 4 KB pages. A lookup typically reads only the leaf from disk, and sometimes its parent. That's 1–2 actual reads.</li>
 </ul>
-<p>The structure also keeps itself balanced: pages split when full and the tree only grows at the root, so every leaf stays at the same depth, and leaves linked to their neighbors make range scans cheap. Binary structures are still fine in memory, where there is no per-node I/O: LSM memtables use skip lists or balanced trees.</p>`,
+<p>Pages split when full, and the tree grows only at the root. That keeps all leaves at the same depth. Links between neighboring leaves make range scans cheap.</p>
+<p>Binary structures are still fine in memory, where reading a node doesn't cost disk I/O. LSM memtables use skip lists or balanced trees.</p>`,
       followups: [
-        "What happens to the depth when the table grows 1000×? (about one more level)",
+        "Why does growing the table 1000× add only about one more level?",
         "Why is a skip list a reasonable choice for an LSM memtable?",
       ],
       pitfalls: [
-        "Quoting O(log n) without the base, which is the whole point",
+        "Quoting O(log n) without saying what the base is",
         "Forgetting that the upper levels are cached, so most lookups need only 1–2 disk reads",
       ],
     },
@@ -819,19 +827,20 @@ DDIA.registerChapter({
       q: "What's the difference between a B-tree and a B+tree, and why do databases use B+trees?",
       diff: "easy",
       section: "b-trees",
-      a: `<p>Both are balanced trees of fixed-size pages with hundreds of children per page. Neither is a binary tree. The difference is <strong>where the values live</strong>.</p>
+      a: `<p>A <strong>B+tree stores all values in its leaves</strong>. A classic B-tree can also store values in internal pages. Both are balanced trees of fixed-size pages with hundreds of children per page. Neither is a binary tree.</p>
 <ul>
 <li><strong>Classic B-tree</strong>: internal pages hold keys <em>together with</em> their values (or row pointers), so some lookups finish at an internal page.</li>
-<li><strong>B+tree</strong>: internal pages hold only <strong>separator keys and child pointers</strong>, all values live in the leaves, and <strong>leaves are linked</strong> to their siblings.</li>
+<li><strong>B+tree</strong>: internal pages hold only separator keys and pointers to their children. Values all live in the leaves, which link to their neighbors.</li>
 </ul>
 <p><strong>Why databases prefer B+trees</strong>:</p>
 <ul>
 <li>More separators fit per page, so the branching factor is higher and the tree shallower.</li>
 <li>Every lookup goes to the same depth, so cost is predictable.</li>
 <li>Range scans descend once, then walk the leaf chain sideways without climbing back up.</li>
-<li>Separators only route searches, so they can be shortened (key abbreviation, suffix truncation), raising the fan-out further.</li>
+<li>Separator keys only guide searches. Shortening them with key abbreviation or suffix truncation lets a page point to even more children.</li>
 </ul>
-<p>Nearly every database "B-tree" is a B+tree variant: InnoDB, PostgreSQL's nbtree (a Lehman–Yao B-link tree), SQL Server and SQLite's table trees. SQLite's index trees are plain B-trees. When a B+tree leaf splits, the right leaf's first key is <em>copied</em> into the parent; when an internal page splits, its middle key <em>moves</em> up.</p>`,
+<p>Nearly every database "B-tree" is a B+tree variant. Examples include InnoDB, PostgreSQL's nbtree (a Lehman–Yao B-link tree), SQL Server and SQLite's table trees. SQLite's index trees, by contrast, are plain B-trees.</p>
+<p>When a B+tree leaf splits, the first key in the right leaf gets <em>copied</em> into the parent. When an internal page splits, its middle key <em>moves</em> up.</p>`,
       followups: [
         "Why does a higher branching factor matter so much on disk?",
         "How does a range scan work in a B+tree?",
@@ -846,22 +855,22 @@ DDIA.registerChapter({
       q: "Why can random UUIDv4 primary keys hurt insert throughput in MySQL InnoDB, and what would you change?",
       diff: "medium",
       section: "b-trees",
-      a: `<p>InnoDB stores each table as a <strong>B+tree clustered on the primary key</strong>, so the primary key decides where every row physically goes.</p>
+      a: `<p>Random UUIDs scatter inserts across the table. InnoDB stores the table as a <strong>B+tree clustered on the primary key</strong>, so that key decides where every row goes on disk. Switch to keys that increase over time to keep inserts near each other.</p>
 <ul>
-<li><strong>Locality</strong>: random keys land in random leaf pages, so the write working set becomes the whole index. Once it no longer fits in the buffer pool, inserts need random reads before they can write, and dirty pages are spread everywhere.</li>
-<li><strong>Splits and fill</strong>: page splits happen all over the tree and leave pages between 1/2 and 15/16 full, so the index is bigger and more fragmented. Sequential keys always append at the right edge, keep one hot page in cache and leave pages about 15/16 full.</li>
-<li><strong>Secondary indexes</strong>: every InnoDB secondary index stores the primary key, so a 16-byte UUID, or worse a 36-character string, makes all of them bigger.</li>
+<li><strong>Locality</strong>: random keys can land on any leaf page. That means the whole index is in use for writes. Once it no longer fits in the buffer pool, inserts need random reads before they can write. Modified pages that need writing back are spread throughout the tree.</li>
+<li><strong>Splits and fill</strong>: splits happen all over the tree and leave pages between 1/2 and 15/16 full. That makes the index bigger and more fragmented. Sequential keys always append at the right edge, keep one hot page in cache and leave pages about 15/16 full.</li>
+<li><strong>Secondary indexes</strong>: every InnoDB secondary index stores the primary key. A 16-byte UUID makes them all bigger, and a 36-character string makes them bigger still.</li>
 </ul>
 <p><strong>What to change</strong>:</p>
 <ul>
-<li>Use a <code>BIGINT AUTO_INCREMENT</code> primary key and keep the UUID as a secondary unique column for external use, or</li>
-<li>use <strong>time-ordered ids</strong>: UUIDv7 (RFC 9562), ULID or Snowflake-style ids, which insert near the right edge like auto-increment keys;</li>
-<li>store UUIDs as <code>BINARY(16)</code>, not <code>CHAR(36)</code> (MySQL 8.0's <code>UUID_TO_BIN(uuid, 1)</code> also reorders the time fields of a v1 UUID).</li>
+<li>Use a <code>BIGINT AUTO_INCREMENT</code> primary key. Keep the UUID as a separate unique column for external use.</li>
+<li>Or use <strong>time-ordered IDs</strong> such as UUIDv7 (RFC 9562), ULID or Snowflake-style IDs. They insert near the right edge, like auto-increment keys.</li>
+<li>Store UUIDs as <code>BINARY(16)</code>, not <code>CHAR(36)</code>. MySQL 8.0's <code>UUID_TO_BIN(uuid, 1)</code> also reorders the time fields of a v1 UUID.</li>
 </ul>
-<p>PostgreSQL's table is a heap, not clustered, so the table itself doesn't suffer, but a B-tree index on a random UUID still does. Touching many distinct pages after each checkpoint also inflates its WAL through full-page images.</p>`,
+<p>PostgreSQL stores the table as a heap rather than clustering it by key. The table itself avoids this problem, but a B-tree index on a random UUID still suffers. Touching many different pages after each checkpoint also puts more full-page images in the WAL.</p>`,
       followups: [
-        "Does an LSM engine suffer the same way? (much less: writes are buffered and sorted in the memtable; the cost shifts to compaction)",
-        "What's the downside of monotonically increasing keys in a range-partitioned distributed database? (a hot spot on the last partition, Chapter 6)",
+        "Why do random keys hurt an LSM engine much less? How does buffering and sorting writes in the memtable shift the cost to compaction?",
+        "Why can increasing keys create a hot spot on the last partition of a range-partitioned database? (Chapter 6)",
       ],
       pitfalls: [
         "Blaming slow comparisons instead of locality and page splits",
@@ -875,46 +884,51 @@ DDIA.registerChapter({
       q: "Why do B-trees need a write-ahead log?",
       diff: "medium",
       section: "write-ahead-log",
-      a: `<p>Because a B-tree <strong>overwrites pages in place, and one logical change can touch several pages</strong>. A split rewrites the old leaf, creates a new leaf and updates the parent, and the disk writes those pages one at a time, in whatever order the buffer manager and OS choose. A crash in between leaves the tree inconsistent: a parent pointing at a leaf that lost half its keys, or an orphan page nobody points to. The keys lost this way can be long-committed data, not just the insert in flight. Even a single page write can be <strong>torn</strong>, because an 8–16 KB page is larger than what the hardware writes atomically.</p>
+      a: `<p>A <strong>write-ahead log</strong> lets a database recover if a crash interrupts a B-tree update. The tree overwrites pages in place, and a single change can touch several pages. A split rewrites the old leaf, creates a new leaf and updates the parent. The disk writes these pages one at a time, in whatever order the buffer manager and OS choose.</p>
+<p>Crash in the middle and the parent might point to a leaf that lost half its keys. Or a page might end up with no pointer to it. You can lose keys committed long ago as well as the insert in progress. Even one page write can be <strong>torn</strong>, or only partly written: an 8–16 KB page is larger than the hardware can write atomically.</p>
 <p><strong>The WAL protocol</strong>:</p>
 <ul>
-<li><strong>Log before data</strong>: every modification is appended to the log before the page it changes may reach disk.</li>
-<li><strong>Commit after log</strong>: a transaction is acknowledged only once its log records are durable (fsynced). Group commit shares one fsync among many transactions.</li>
-<li>Dirty pages are flushed lazily, in any order. On restart the database <strong>redoes</strong> the log from the last checkpoint. Each page stores the <strong>LSN</strong> of the last change applied to it, so redo skips changes a page already has. That makes redo idempotent, so a crash during recovery is fine.</li>
-<li><strong>Checkpoints</strong> bound how much log must be replayed and let old log be recycled.</li>
-<li><strong>Torn pages</strong> need an intact copy: PostgreSQL logs a full page image on the first change after each checkpoint (<code>full_page_writes</code>); InnoDB writes pages through a doublewrite buffer. Checksums detect damage.</li>
+<li><strong>Log before data</strong>: every modification goes into the log before the changed page can reach disk.</li>
+<li><strong>Commit after log</strong>: the database acknowledges a transaction only once fsync has made its log records durable. With group commit, many transactions share one fsync.</li>
+<li>The database flushes modified pages later, in any order. On restart it <strong>redoes</strong> changes from the last checkpoint. Each page stores the log sequence number (LSN) of its last applied change, so redo skips changes the page already has. That's why redo is safe to repeat if recovery itself crashes.</li>
+<li><strong>Checkpoints</strong> limit how much log the database must replay and let it recycle old log records.</li>
+<li><strong>Torn pages</strong> need an intact copy. PostgreSQL logs a full page image on the first change after each checkpoint (<code>full_page_writes</code>). InnoDB writes pages through a doublewrite buffer. Checksums detect damage.</li>
 </ul>
-<p>Separately, <strong>latches</strong> (short-term locks on in-memory pages) keep concurrent threads from seeing half-modified pages; the WAL handles crashes, not concurrency. The alternative design is a <strong>copy-on-write B-tree</strong> (LMDB): never overwrite a page, write new copies up to the root, and atomically swap the root pointer, so no redo log is needed.</p>`,
+<p>The WAL handles crashes, not concurrency. For that, <strong>latches</strong> (short-term locks on in-memory pages) keep concurrent threads from seeing half-modified pages.</p>
+<p>LMDB takes a different route with a <strong>copy-on-write B-tree</strong>. It leaves existing pages alone, writes new copies up to the root and swaps the root pointer atomically. It doesn't need a redo log.</p>`,
       followups: [
         "What is a checkpoint for?",
         "How does LMDB avoid a WAL?",
       ],
       pitfalls: [
-        "'fsync every page' as a substitute for the WAL (it doesn't make several pages atomic)",
-        "Reducing the rule to 'write a log' without 'log before data' and 'commit after log'",
+        "Replacing the WAL with fsync on every page. That doesn't make several page writes atomic.",
+        "Saying 'write a log' without explaining 'log before data' and 'commit after log'",
       ],
     },
     {
       id: "q-crash-recovery",
-      q: "Power fails while a B-tree database is halfway through flushing dirty pages. Walk through how it comes back consistent.",
+      q: "Power fails while a B-tree database is writing modified pages to disk. How does the database get back to a consistent state?",
       diff: "hard",
       section: "write-ahead-log",
-      a: `<p><strong>Before the crash</strong>, the WAL rule held: every change was logged before any page changed on disk, and each commit was acknowledged only after its log records were fsynced. Dirty pages were flushed lazily, in any order, so at the moment of the crash the data files are a mix: some pages are new, some old, and perhaps one is torn.</p>
+      a: `<p>The database <strong>replays the write-ahead log (WAL)</strong> to put the pages back in a consistent state. Before the crash, it logged every change before writing the page to disk. It acknowledged each commit only after fsync made the log records durable.</p>
+<p>The database flushed modified (dirty) pages when it got around to them, in no particular order. Some pages on disk are new, some are old, and one might be torn, or only partly written.</p>
 <p><strong>On restart</strong>:</p>
 <ol>
-<li><strong>Start from the last checkpoint.</strong> The checkpoint record says from which log position redo must begin; everything earlier is known to be on disk.</li>
-<li><strong>Repair torn pages.</strong> A torn page can't take a delta. InnoDB first restores any torn page from its intact copy in the doublewrite buffer. PostgreSQL needs no separate pass: the first WAL record for each page after the checkpoint carries a full page image, so redo overwrites the torn page before applying later records. Page checksums detect damage that slips past both.</li>
-<li><strong>Redo forward.</strong> Read the log and, for each record, compare its LSN with the LSN stored in the target page. If the page's LSN is lower, apply the change; otherwise skip it. Redo is idempotent, so a crash <em>during</em> recovery just restarts it.</li>
-<li><strong>Undo uncommitted work</strong>, if the engine needs to. In ARIES-style engines such as InnoDB, transactions with no commit record are rolled back using undo information (Chapter 7). PostgreSQL needs no undo pass: under MVCC, row versions from uncommitted transactions are simply invisible.</li>
+<li><strong>Start from the last checkpoint.</strong> The checkpoint record says where in the log to start redoing changes. Everything earlier is already on disk.</li>
+<li><strong>Repair torn pages.</strong> You can't apply a partial change to a damaged page. InnoDB first restores a torn page from its intact copy in the doublewrite buffer. PostgreSQL needs no separate pass. The first WAL record for each page after the checkpoint holds a full page image. Redo replaces the torn page with that image before applying later records. Checksums detect damage that slips past both methods.</li>
+<li><strong>Redo forward.</strong> For each log record, compare its log sequence number (LSN) with the one stored in the target page. Apply the change if the page's LSN is lower. Otherwise, skip it. Redo is idempotent, meaning it's safe to repeat. A crash <em>during</em> recovery just restarts it.</li>
+<li><strong>Undo uncommitted work</strong> if the engine needs to. ARIES-style engines such as InnoDB use undo information to roll back transactions with no commit record (Chapter 7). PostgreSQL doesn't need an undo pass. Under MVCC, readers can't see row versions from uncommitted transactions.</li>
 </ol>
-<p><strong>Trade-offs and caveats</strong>: frequent checkpoints mean short recovery but more page writes (and, in PostgreSQL, more full-page images in the WAL). All of this assumes fsync really means "on stable storage". In 2018 ("fsyncgate"), PostgreSQL developers found that on Linux a failed fsync could drop dirty pages and clear the error, so a retry falsely succeeded; PostgreSQL now panics and recovers from the WAL instead. The alternative is a <strong>copy-on-write B-tree</strong> (LMDB): the old root is always consistent, so recovery is just "use the last committed root".</p>`,
+<p>Frequent checkpoints shorten recovery but mean more page writes. In PostgreSQL they also mean more full-page images in the WAL.</p>
+<p>This all assumes fsync really means "on stable storage". In 2018 ("fsyncgate"), PostgreSQL developers found that a failed fsync on Linux could drop dirty pages and clear the error. A retry could then report success falsely. PostgreSQL now panics and recovers from the WAL instead.</p>
+<p>LMDB uses a <strong>copy-on-write B-tree</strong> instead. The old root is always consistent, so recovery means using the last committed root.</p>`,
       followups: [
         "Why is redo idempotent?",
         "What does a checkpoint buy you, and what does it cost?",
         "How does an LSM engine recover its memtable?",
       ],
       pitfalls: [
-        "Claiming that fsyncing each page solves it (it doesn't make multiple pages atomic)",
+        "Assuming fsync on each page makes writes to several pages atomic",
         "Forgetting torn pages",
         "Confusing the WAL with application logs or with the replication log format",
       ],
@@ -923,64 +937,66 @@ DDIA.registerChapter({
     // --- lsm-vs-btree ---
     {
       id: "q01",
-      q: "Explain LSM-trees vs B-trees and when you'd pick each.",
+      q: "How do LSM-trees and B-trees differ? When would you pick each?",
       diff: "hard",
       section: "lsm-vs-btree",
-      a: `<p>Rather than "LSM for writes, B-tree for reads", frame it as <strong>which amplification you pay</strong>: write, read or space.</p>
+      a: `<p>Don't answer with "LSM for writes, B-tree for reads". Frame it as <strong>which amplification you pay</strong>: write, read or space. Amplification means how much extra writing, reading or disk space the engine needs.</p>
 <ul>
-<li><strong>B-tree</strong> (InnoDB, PostgreSQL, SQL Server, WiredTiger): fixed-size pages (4–16 KB) updated in place, protected by a WAL.
+<li><strong>B-tree</strong> (InnoDB, PostgreSQL, SQL Server, WiredTiger): the engine updates fixed-size 4–16 KB pages in place and protects them with a write-ahead log (WAL).
 <ul>
-<li><em>Write amp</em>: every change is written at least twice (WAL + page), a whole page is rewritten even if a few bytes changed, and splits and doublewrite add more.</li>
-<li><em>Read amp</em>: one root-to-leaf path, usually 1–2 disk reads because upper levels are cached.</li>
-<li><em>Space amp</em>: fragmentation, with pages roughly 50–94% full after splits.</li>
+<li><em>Write amplification</em>: the engine writes every change at least twice, once to the WAL and once to the page. It rewrites the entire page even if only a few bytes changed. Splits and doublewrite add more writes.</li>
+<li><em>Read amplification</em>: follow one path from the root to a leaf. That's usually 1–2 disk reads because the upper levels are cached.</li>
+<li><em>Space amplification</em>: splits leave pages roughly 50–94% full, so some space goes to fragmentation.</li>
 </ul></li>
-<li><strong>LSM-tree</strong> (RocksDB, Cassandra, HBase, ScyllaDB): WAL + memtable, flushed as immutable SSTables and merged by compaction.
+<li><strong>LSM-tree</strong> (RocksDB, Cassandra, HBase, ScyllaDB): the engine logs writes in the WAL and buffers them in a memtable. It flushes that buffer as immutable SSTables and merges them during compaction.
 <ul>
-<li><em>Write amp</em>: compaction rewrites data. Leveled can cost up to about the size ratio (~10) per level in the worst case, with 10–30x total commonly reported; size-tiered rewrites less.</li>
-<li><em>Read amp</em>: memtable plus several files. Bloom filters bring point lookups down to about one read, but range scans must merge every overlapping run.</li>
-<li><em>Space amp</em>: <strong>depends on the strategy</strong>, about 1.1x leveled, often 2x+ size-tiered at worst. No half-empty pages, so it compresses better.</li>
+<li><em>Write amplification</em>: compaction rewrites data. In the worst case, leveled compaction can cost about the size ratio (~10) per level. 10–30x total is commonly reported. Size-tiered compaction rewrites less.</li>
+<li><em>Read amplification</em>: reads check the memtable and several files. Bloom filters bring exact-key lookups down to about one read. Range scans must merge every overlapping run.</li>
+<li><em>Space amplification</em>: it depends on the strategy. Expect about 1.1x with leveled compaction, and often 2x+ at the worst point with size-tiered. There are no half-empty pages, so the data compresses better.</li>
 </ul></li>
 </ul>
 <p><strong>Operational differences</strong>:</p>
 <ul>
-<li><strong>Shared bandwidth</strong>: the WAL, flushes and compaction all compete for the same disk write bandwidth, and compaction needs more of it as the database grows. If it falls behind, files pile up (compaction debt), reads touch more files, space grows, and RocksDB eventually stalls writes. That shows up in p99 latency. A B-tree pays its costs inline, so its latency is smoother.</li>
-<li><strong>One copy per key</strong>: in a B-tree each key lives in exactly one place, which makes index-range locks for serializable isolation straightforward (Chapter 7).</li>
-<li>Both can compress (InnoDB page compression, WiredTiger block compression); LSMs just do it better.</li>
+<li><strong>Shared bandwidth</strong>: the WAL, flushes and compaction compete for the same disk write bandwidth. Compaction needs more bandwidth as the database grows. If it falls behind, files pile up. That's compaction debt. Reads touch more files, disk usage grows, and RocksDB eventually stalls writes. Watch for it in p99 latency. A B-tree pays its costs as it goes, so its latency is smoother.</li>
+<li><strong>One copy per key</strong>: in a B-tree each key lives in exactly one place. That makes index-range locks for serializable isolation straightforward (Chapter 7).</li>
+<li>Both can compress: InnoDB has page compression and WiredTiger has block compression. LSM-trees compress better.</li>
 </ul>
-<p><strong>When to pick which</strong>: an LSM for write-heavy ingest, very large datasets where compression saves real money, or SSD endurance concerns. Facebook moved its main MySQL user database from compressed InnoDB to MyRocks and reported roughly half the storage. A B-tree for read-heavy OLTP, predictable latency, range-heavy transactional work and mature tooling (PostgreSQL, MySQL). Then <strong>benchmark your own workload</strong>: published benchmarks disagree because value sizes, cache sizes and settings differ.</p>`,
+<p>Pick an LSM for write-heavy ingest, or when the size of the dataset makes compression savings matter. It can also help when SSD endurance is a concern. Facebook moved its main MySQL user database from compressed InnoDB to MyRocks and reported using roughly half the storage.</p>
+<p>Pick a B-tree for read-heavy OLTP, predictable latency, or transactions that often scan ranges. PostgreSQL and MySQL also give you mature tooling. Then <strong>benchmark your own workload</strong>. Published benchmarks disagree because they use different value sizes, cache sizes and settings.</p>`,
       followups: [
-        "How would you cut LSM write amplification for large values? (key-value separation: WiscKey/BlobDB)",
+        "How does key-value separation (WiscKey/BlobDB) reduce write amplification for large values?",
         "Why can a B-tree still be fine on SSDs?",
         "What do you monitor in production for each?",
       ],
       pitfalls: [
-        "'LSM is always faster for writes' (compaction can dominate)",
-        "'B-trees can't compress' (InnoDB and WiredTiger support compression; LSMs just compress better)",
+        "Assuming an LSM is always faster for writes. Compaction can dominate the cost.",
+        "Assuming B-trees can't compress. InnoDB and WiredTiger do, though LSMs compress better.",
         "Calling LSM space amplification good without naming the compaction strategy",
       ],
     },
     {
       id: "q-design-write-heavy-store",
-      q: "Design the storage engine for a service that ingests 200,000 small writes per second (sensor readings) and serves point lookups and short time-range scans per device. What structure would you choose, and what would you monitor?",
+      q: "Design a storage engine that takes 200,000 small sensor writes per second. It needs exact-key lookups and short time-range scans per device. What would you choose, and what would you monitor?",
       diff: "hard",
       section: "lsm-vs-btree",
-      a: `<p><strong>Choose an LSM-tree.</strong> Each write becomes a WAL append plus a memtable insert, flushed later as a sorted SSTable, so 200k random-key writes per second turn into sequential I/O.</p>
+      a: `<p><strong>Choose an LSM-tree.</strong> Append each write to the WAL and insert it in the memtable. Flush the memtable later as a sorted SSTable. That turns 200k random-key writes per second into sequential I/O.</p>
 <ul>
-<li><strong>Key design</strong>: <code>(device_id, timestamp)</code>, so one device's readings are contiguous on disk and a time-range scan is one sequential range. Partition across nodes by device (in Cassandra: partition key <code>(device_id, day)</code>, clustering key <code>timestamp</code>) and replicate (Chapters 5–6).</li>
-<li><strong>Durability</strong>: WAL with group commit. Decide the fsync policy explicitly: fsync before ack, or ack after a periodic sync and rely on replication. Say what an acknowledged write survives.</li>
-<li><strong>Reads</strong>: Bloom filters make point lookups about one read. They don't help range scans, but prefix filters on <code>device_id</code> do, and per-file time ranges let a scan skip old files.</li>
-<li><strong>Compaction</strong>: append-mostly data with a retention TTL fits <strong>time-window</strong> (or size-tiered) compaction. Expired files are dropped whole, with almost no rewriting. Use leveled only if there are many updates and read latency matters most.</li>
+<li><strong>Key design</strong>: use <code>(device_id, timestamp)</code>. One device's readings are contiguous on disk, so a time-range scan reads one sequential range. Partition by device across nodes and replicate (Chapters 5–6). In Cassandra, use <code>(device_id, day)</code> as the partition key and <code>timestamp</code> as the clustering key.</li>
+<li><strong>Durability</strong>: use a WAL with group commit. Decide when to fsync. You can fsync before acknowledging, or acknowledge after a periodic sync and rely on replication. Say what an acknowledged write survives.</li>
+<li><strong>Reads</strong>: Bloom filters bring exact-key lookups down to about one read. Ordinary Bloom filters don't help range scans, but prefix filters on <code>device_id</code> do. Time ranges for each file let scans skip old files.</li>
+<li><strong>Compaction</strong>: for mostly appended data with a retention TTL, use time-window or size-tiered compaction. You can drop whole expired files, with almost no rewriting. Use leveled only if you have many updates and read latency matters most.</li>
 </ul>
-<p><strong>Back of the envelope</strong>: 200k × ~100 B = 20 MB/s logical, about 1.7 TB per day before compression and replication. With leveled write amplification around 10, that's ~200 MB/s, about 17 TB per day of physical writes, which is why you spread it across nodes, prefer time-window compaction, and check SSD endurance (drive writes per day). Compression of repetitive sensor data claws much of it back.</p>
-<p><strong>Monitor</strong>: L0 file count and pending compaction bytes (compaction debt), write stalls or slowdowns, p99 read and write latency, space amplification, tombstone counts, WAL fsync latency and disk write bandwidth headroom.</p>`,
+<p><strong>Back of the envelope</strong>: 200k × ~100 B = 20 MB/s of incoming data, or about 1.7 TB per day before compression and replication. At around 10x leveled write amplification, that's ~200 MB/s, or about 17 TB per day of physical writes.</p>
+<p>That's why you spread writes across nodes, prefer time-window compaction and check SSD endurance in drive writes per day. Compressing repetitive sensor data can offset much of that cost.</p>
+<p><strong>Monitor</strong> the L0 file count and pending compaction bytes to see if compaction is falling behind. Watch for write stalls or slowdowns, and track p99 read and write latency. Also check space amplification, tombstone counts, WAL fsync latency and spare disk write bandwidth.</p>`,
       followups: [
-        "How would the design change if each value were a 10 KB image instead of a 100-byte reading? (key-value separation: WiscKey, BlobDB, Titan)",
+        "What if values were 10 KB images rather than 100-byte readings? How could key-value separation in WiscKey, BlobDB or Titan help?",
         "How do you delete data older than 30 days cheaply?",
         "When would you still pick PostgreSQL (a B-tree) here?",
       ],
       pitfalls: [
-        "Treating LSM writes as free and ignoring compaction write amplification and compaction debt",
-        "Never stating what happens to acknowledged writes on a crash (WAL / fsync policy)",
+        "Ignoring the extra writes from compaction and what happens when it falls behind",
+        "Leaving out the WAL and fsync policy that says which acknowledged writes survive a crash",
         "Claiming Bloom filters speed up range scans",
       ],
     },
@@ -988,50 +1004,51 @@ DDIA.registerChapter({
     // --- other-indexes ---
     {
       id: "q05",
-      q: "What are clustered vs secondary indexes?",
+      q: "What does it mean for an index to be clustered? How is that different from a secondary index?",
       diff: "easy",
       section: "other-indexes",
-      a: `<p>Separate two questions that people often blur:</p>
+      a: `<p>Two separate questions that people often blur: <strong>which key</strong> the index is on (primary or secondary), and <strong>where the row lives</strong> (clustered or heap).</p>
 <ul>
-<li><strong>Which key?</strong> A <em>primary</em> index is on the primary key; a <em>secondary</em> index is on any other column(s), and its keys need not be unique.</li>
-<li><strong>Where does the row live?</strong> In a <em>clustered</em> index the full row is stored in the index's leaves, so the table <em>is</em> that index (at most one per table). Otherwise rows live in a <em>heap file</em>, and indexes store a pointer to the row's location.</li>
+<li><strong>Which key?</strong> A <em>primary</em> index uses the primary key. A <em>secondary</em> index uses one or more other columns, and its keys don't have to be unique.</li>
+<li><strong>Where does the row live?</strong> A <em>clustered</em> index stores the full row in its leaves. The table <em>is</em> that index, so there can be at most one per table. Otherwise the rows live in a <em>heap file</em>, and indexes point to the row's location.</li>
 </ul>
 <p><strong>Two real designs</strong>:</p>
 <ul>
-<li><strong>MySQL InnoDB</strong>: the table is a B+tree clustered on the primary key. Secondary indexes store the <em>primary-key value</em>, not a row location, so a secondary lookup is <strong>two B-tree descents</strong>. In exchange, secondary indexes don't change when rows move or when non-indexed columns are updated.</li>
-<li><strong>PostgreSQL</strong>: every table is a heap, and every index, including the primary key's, points to a tuple id (ctid), so each hit costs one extra heap read. Its MVCC writes a new row version on every UPDATE, usually at a new ctid, so every index needs a new entry unless the update is HOT (no indexed column changed and the page has room). That was the core of Uber's 2016 write-amplification complaint when it moved to MySQL.</li>
+<li><strong>MySQL InnoDB</strong>: the table is a B+tree clustered on the primary key. A secondary index stores the <em>primary-key value</em> instead of a row location. That means two B-tree descents: one to find the key and another to find the row. In exchange, secondary indexes don't change when rows move or when you update non-indexed columns.</li>
+<li><strong>PostgreSQL</strong>: every table is a heap. Every index points to a tuple ID (ctid), even the primary key's index. Each hit costs one extra heap read. Under MVCC, every UPDATE writes a new row version, usually at a new ctid. That means a new entry in every index unless the update can use HOT. For HOT, no indexed column can change and the page needs room. That was Uber's main complaint about write amplification when it moved to MySQL in 2016.</li>
 </ul>
-<p><strong>Covering indexes</strong> are the middle ground: store a few extra columns in the index (<code>INCLUDE</code> in PostgreSQL 11+ and SQL Server) so hot queries are answered by an index-only scan without visiting the row.</p>`,
+<p>A <strong>covering index</strong> is the middle ground. Store a few extra columns with <code>INCLUDE</code> in PostgreSQL 11+ or SQL Server. An index-only scan can answer busy queries without visiting the row.</p>`,
       followups: [
         "Why might updates touch every index in PostgreSQL but not in InnoDB?",
         "What is an index-only scan?",
       ],
       pitfalls: [
-        "Calling every non-clustered index 'secondary' and every secondary index 'non-clustered' without distinguishing which key from where the row lives",
+        "Treating 'non-clustered' and 'secondary' as synonyms. One describes where rows live, the other which key the index uses.",
         "Saying InnoDB secondary indexes store a row id or physical pointer",
       ],
     },
     {
       id: "q-composite-index-order",
-      q: "You have an index on (last_name, first_name). Which of these can use it efficiently: WHERE last_name = ?; WHERE first_name = ?; WHERE last_name = ? AND first_name LIKE 'A%'; ORDER BY last_name, first_name? How do you choose column order?",
+      q: "Say you have an index on (last_name, first_name). Can it efficiently handle WHERE last_name = ? alone? What about WHERE first_name = ? alone? Can it handle WHERE last_name = ? AND first_name LIKE 'A%'? How about ORDER BY last_name, first_name? How do you choose column order?",
       diff: "medium",
       section: "other-indexes",
-      a: `<p>A concatenated index is sorted <strong>like a phone book</strong>: by last_name, then by first_name within each last name. Any query that maps to one contiguous range of that order is efficient.</p>
+      a: `<p>The index works well for last-name lookups and the requested sort, but not for first-name lookups alone. Think of a concatenated index <strong>like a phone book</strong>: it sorts by last_name first, then by first_name within each last name. Queries are efficient when the matches are all in one contiguous range.</p>
 <ul>
-<li><code>WHERE last_name = ?</code>: <strong>yes</strong>. One contiguous range (a range on last_name works too).</li>
-<li><code>WHERE first_name = ?</code>: <strong>not efficiently</strong>. Matching entries are scattered under every last name, so the engine scans the whole index or the table. Some engines can <em>skip-scan</em> when the leading column has few distinct values (Oracle, MySQL 8.0.13+, PostgreSQL 18+), jumping from one last_name value to the next.</li>
-<li><code>WHERE last_name = ? AND first_name LIKE 'A%'</code>: <strong>yes</strong>. Equality on the first column plus a range on the second is still one contiguous key range.</li>
-<li><code>ORDER BY last_name, first_name</code>: <strong>yes</strong>, the index already delivers rows in that order, so there's no sort step.</li>
+<li><code>WHERE last_name = ?</code>: <strong>yes</strong>. The matches are together. A range on last_name works too.</li>
+<li><code>WHERE first_name = ?</code>: <strong>not efficiently</strong>. Matches are scattered under every last name, so the engine scans the whole index or the table. Oracle, MySQL 8.0.13+ and PostgreSQL 18+ can sometimes <em>skip-scan</em> if the leading column has few distinct values. That means jumping from one last_name value to the next.</li>
+<li><code>WHERE last_name = ? AND first_name LIKE 'A%'</code>: <strong>yes</strong>. An exact match on the first column and a range on the second still gives you one contiguous key range.</li>
+<li><code>ORDER BY last_name, first_name</code>: <strong>yes</strong>. The index already delivers rows in that order, so there's no sort step.</li>
 </ul>
-<p><strong>The catch with ranges</strong>: a range on the first column stops the second column from narrowing anything. For <code>last_name &gt; 'M' AND first_name = 'Ann'</code>, the scan covers every last name after M; the engine can check first_name inside each index entry, but it can't skip.</p>
-<p><strong>Choosing column order</strong>: equality columns first, then the range or sort column, matched to your most important queries. Add covering (INCLUDE) columns for hot queries. And know the limit: two independent ranges, such as latitude and longitude, can't be served by any concatenated index. That needs a space-filling curve or an R-tree.</p>`,
+<p><strong>The catch with ranges</strong>: if you use a range on the first column, the second can't narrow the scan. For <code>last_name &gt; 'M' AND first_name = 'Ann'</code>, the engine scans every last name after M. It can check first_name in each index entry, but it can't skip ahead.</p>
+<p><strong>Choosing column order</strong>: match your most important queries. Put columns tested for equality first, then the range or sort column. Add covering columns with INCLUDE for busy queries.</p>
+<p>No concatenated index handles two independent ranges efficiently, such as latitude and longitude. Use a space-filling curve or an R-tree for that.</p>`,
       followups: [
         "Why can't a (lat, lng) index answer a bounding-box query efficiently?",
         "Would two single-column indexes work as well as one composite index?",
       ],
       pitfalls: [
         "Assuming column order doesn't matter",
-        "Expecting two single-column indexes to behave like one composite index (engines can combine them with bitmap AND or index merge, but it's slower)",
+        "Expecting two single-column indexes to act like one composite index. Combining them with bitmap AND or index merge is slower.",
       ],
     },
     {
@@ -1039,17 +1056,19 @@ DDIA.registerChapter({
       q: "A query filters on an indexed column but is still slow. What could be going on, and when does a covering index help?",
       diff: "medium",
       section: "other-indexes",
-      a: `<p>"It uses an index" is not the same as "it's cheap". An index lookup is one descent to find the matching entries <strong>plus a fetch of the row for every match</strong>: a heap read in PostgreSQL, a second descent through the clustered index in InnoDB. A filter that matches 50,000 rows can mean 50,000 random reads.</p>
+      a: `<p>Using an index can still mean fetching a row for every match. A <strong>covering index</strong> can save those trips if it has every column the query needs.</p>
+<p>A regular lookup walks the index once to find the matching entries. Then it fetches each matching row: a heap read in PostgreSQL, or another trip down the clustered index in InnoDB. A filter that matches 50,000 rows can mean 50,000 random reads.</p>
 <p><strong>Common causes</strong>:</p>
 <ul>
-<li><strong>Low selectivity</strong>: the predicate matches a large share of the table, so the per-row fetches cost more than a sequential scan (and the planner may rightly skip the index).</li>
-<li><strong>The index doesn't match the query</strong>: the leading column of a composite index isn't constrained; a function or implicit cast is applied to the column (<code>WHERE lower(email) = ?</code> needs an expression index); a leading-wildcard <code>LIKE '%abc'</code>; or an <code>ORDER BY</code> the index can't deliver, forcing a big sort.</li>
+<li><strong>Low selectivity</strong>: the filter matches a large share of the table. Fetching rows one at a time costs more than a sequential scan, so the planner may rightly skip the index.</li>
+<li><strong>The index doesn't match the query</strong>: the filter might leave the first column of a composite index unconstrained. It might apply a function or implicit cast to the column. For example, <code>WHERE lower(email) = ?</code> needs an expression index. A leading wildcard like <code>LIKE '%abc'</code> is another mismatch. An <code>ORDER BY</code> the index can't deliver forces a big sort.</li>
 <li><strong>Bad estimates</strong>: stale statistics steer the planner to the wrong plan.</li>
 </ul>
-<p><strong>Covering index</strong>: if the index contains every column the query needs, as key columns or as included columns (<code>INCLUDE</code> in PostgreSQL 11+ and SQL Server), the engine answers from the index alone and never touches the rows: an <strong>index-only scan</strong>. In InnoDB every secondary index already carries the primary key, so a query that needs only the indexed columns plus the key is covered automatically. One PostgreSQL caveat: an index-only scan still visits the heap for pages its visibility map doesn't mark all-visible, so it pays off best on tables that are vacuumed regularly.</p>
-<p><strong>How to check</strong>: run <code>EXPLAIN (ANALYZE, BUFFERS)</code>, compare estimated and actual row counts, and look for Index Only Scan vs Index Scan and the heap-fetch count. <strong>The cost</strong>: a bigger index and more work on every write, so cover only the hottest queries.</p>`,
+<p>Put the columns a query needs in the index, either as keys or as extra columns with <code>INCLUDE</code> in PostgreSQL 11+ and SQL Server. The engine can answer from the index alone, with an <strong>index-only scan</strong>. In InnoDB every secondary index already carries the primary key. Queries that need only the indexed columns and that key are covered automatically.</p>
+<p>There's a PostgreSQL caveat. Even an index-only scan visits the heap for pages the visibility map doesn't mark all-visible. Covering indexes pay off most on tables that get vacuumed regularly.</p>
+<p><strong>How to check</strong>: run <code>EXPLAIN (ANALYZE, BUFFERS)</code> and compare estimated and actual row counts. Check for Index Only Scan versus Index Scan, and look at the heap-fetch count. Cover only the busiest queries: the bigger index adds work to every write.</p>`,
       followups: [
-        "Why might PostgreSQL still read the heap during an index-only scan? (the visibility map)",
+        "How does PostgreSQL's visibility map affect heap reads during an index-only scan?",
         "Which columns does every InnoDB secondary index already cover?",
       ],
       pitfalls: [
@@ -1062,19 +1081,19 @@ DDIA.registerChapter({
       q: "Design the index behind 'find restaurants within 2 km of me' for 10 million restaurants.",
       diff: "medium",
       section: "other-indexes",
-      a: `<p><strong>The problem</strong>: two independent range conditions defeat one sorted index. A B-tree on <code>(lat, lng)</code> narrows only latitude and returns a band around the whole planet that you then filter.</p>
+      a: `<p>Index geographic cells or use a <strong>spatial index</strong>. One sorted index can't narrow two independent ranges. A B-tree on <code>(lat, lng)</code> narrows only latitude. It returns a band around the whole planet that you still have to filter.</p>
 <p><strong>Option 1: a space-filling curve over an ordinary index.</strong></p>
 <ul>
-<li>Encode each point as a geohash (Z-order) or an S2 or H3 cell id, and index that 1-D key in a normal B-tree or LSM. Nearby points mostly share a prefix.</li>
+<li>Encode each point as a geohash (Z-order), an S2 cell ID or an H3 cell ID. Put that 1-D key in a normal B-tree or LSM. Nearby points mostly share a prefix.</li>
 <li>Query the cells that cover the circle, then filter candidates by exact distance. Points just across a cell boundary can have very different codes, so <strong>always include neighboring cells</strong>.</li>
-<li>Pick the precision so cells are at least as large as the radius and the user's cell plus its 8 neighbors cover the circle: for 2 km, 5-character geohash cells (about 4.9 km × 4.9 km at the equator). A 6-character cell (about 1.2 km × 0.6 km) needs a bigger block of cells. Alternatively, compute a cell covering of the circle (S2's region coverer) and run one range scan per cell.</li>
+<li>Pick cells at least as large as the radius, so the user's cell and its 8 neighbors cover the circle. For 2 km, use 5-character geohash cells, about 4.9 km × 4.9 km at the equator. A 6-character cell is about 1.2 km × 0.6 km, so you need a bigger block of cells. Or use S2's region coverer to find cells that cover the circle, then run one range scan per cell.</li>
 </ul>
-<p><strong>Option 2: a spatial index</strong> such as an R-tree, e.g. PostGIS on PostgreSQL's GiST, which answers bounding-box and nearest-neighbor (<code>ORDER BY location &lt;-&gt; point</code>) queries directly.</p>
+<p><strong>Option 2: a spatial index</strong> such as an R-tree. PostGIS on PostgreSQL's GiST answers bounding-box and nearest-neighbor queries directly. For nearest neighbors, use <code>ORDER BY location &lt;-&gt; point</code>.</p>
 <p><strong>Things to discuss</strong>:</p>
 <ul>
-<li><strong>Density skew</strong>: Manhattan vs countryside. Adaptive cells (quadtrees, multiple S2 levels) or a variable search radius keep the candidate count bounded.</li>
-<li><strong>Moving objects</strong> (drivers updating every few seconds): an in-memory cell index such as Redis GEO, which stores geohash scores in a sorted set, absorbs the update rate.</li>
-<li><strong>Scale</strong>: 10 million mostly static points (a few hundred bytes each) fit comfortably in one machine's memory; shard by region (Chapter 6) only when the write rate or query rate demands it.</li>
+<li><strong>Uneven density</strong>: think Manhattan versus the countryside. Use adaptive cells, such as quadtrees or multiple S2 levels, or vary the search radius to keep the candidate count in check.</li>
+<li><strong>Moving objects</strong>: drivers may send a new location every few seconds. An in-memory cell index can keep up with that update rate. Redis GEO, for example, stores geohash scores in a sorted set.</li>
+<li><strong>Scale</strong>: 10 million mostly static points at a few hundred bytes each fit comfortably in one machine's memory. Shard by region (Chapter 6) only when the write or query rate demands it.</li>
 </ul>`,
       followups: [
         "Why must you search neighboring cells, not just the user's cell?",
@@ -1090,21 +1109,22 @@ DDIA.registerChapter({
       q: "Why is an in-memory database such as Redis or VoltDB fast, and how can it still be durable?",
       diff: "medium",
       section: "other-indexes",
-      a: `<p>"RAM is faster than disk" is only part of the answer. A disk-based engine with enough memory also serves hot data from its buffer pool or the OS page cache, without disk reads.</p>
-<p><strong>Where the speed really comes from</strong>:</p>
+      a: `<p>"RAM is faster than disk" is only part of the answer. A disk-based engine with enough memory also serves hot data without disk reads, from its buffer pool or the OS page cache. An in-memory database mainly skips the work of managing disk pages.</p>
+<p><strong>Where the speed comes from</strong>:</p>
 <ul>
-<li><strong>No disk-format encoding</strong>: data structures stay as in-memory structures; there are no page layouts or serialization into pages.</li>
-<li><strong>No buffer-pool machinery</strong>: no page lookups, pinning, eviction or page latches.</li>
-<li><strong>Little or no locking</strong>: single-threaded command execution (Redis) or serial execution per partition (VoltDB) avoids most concurrency control.</li>
-<li><strong>Richer data structures</strong>: sorted sets, priority queues and HyperLogLogs are easy in memory and awkward on disk.</li>
+<li><strong>No disk-format encoding</strong>: the engine uses its data structures directly in memory. It doesn't lay them out or serialize them into pages.</li>
+<li><strong>No buffer pool to manage</strong>: no looking up pages, pinning them in memory, evicting them or taking page latches.</li>
+<li><strong>Little or no locking</strong>: Redis runs commands on a single thread. VoltDB runs them in order within each partition. Both avoid most of the work of concurrency control.</li>
+<li><strong>More data structures</strong>: sorted sets, priority queues and HyperLogLogs are easy in memory and awkward on disk.</li>
 </ul>
 <p><strong>How it stays durable</strong>:</p>
 <ul>
-<li>An <strong>append-only log</strong> of operations: Redis AOF with <code>appendfsync always</code> (safest, slowest), <code>everysec</code> (the default, can lose about a second of writes) or <code>no</code> (leave it to the OS).</li>
-<li><strong>Periodic snapshots</strong> (Redis RDB) to bound log replay.</li>
-<li><strong>Replication</strong> to other nodes, and in some systems battery-backed RAM.</li>
+<li>Redis AOF is an <strong>append-only log</strong> of operations. For syncing it, <code>appendfsync always</code> is safest and slowest. The default, <code>everysec</code>, can lose about a second of writes. With <code>no</code>, Redis leaves syncing to the OS.</li>
+<li><strong>Periodic snapshots</strong>, such as Redis RDB, limit how much of the log needs replaying.</li>
+<li><strong>Replication</strong> keeps copies on other nodes. Some systems also use battery-backed RAM.</li>
 </ul>
-<p>Restarts reload from a snapshot plus the log, or from a replica, so <strong>recovery time grows with the dataset</strong>. Anti-caching extends the model past RAM by evicting cold records to disk and loading them back on access. Memcached, by contrast, is a pure cache: losing everything on restart is acceptable.</p>`,
+<p>On restart, the database reloads from a snapshot plus the log, or from a replica. So <strong>recovery time grows with the dataset</strong>.</p>
+<p>Anti-caching lets the database hold more than fits in RAM. It moves rarely used records to disk and loads them back on access. Memcached, by contrast, is a pure cache. Losing everything on restart is acceptable.</p>`,
       followups: [
         "What do you trade off between Redis's appendfsync settings?",
         "Why can a disk-based database with a huge buffer pool still be slower?",
@@ -1121,18 +1141,19 @@ DDIA.registerChapter({
       q: "What's a star schema and why is it used in warehouses?",
       diff: "easy",
       section: "oltp-vs-olap",
-      a: `<p>A <strong>star schema</strong> puts one large <strong>fact table</strong> in the middle, with one row per business event (an order line, a page view, a click) at the finest useful granularity. Its columns are measures (quantity, net price, cost) plus foreign keys to small <strong>dimension tables</strong> that describe the event's who, what, where, when, how and why: customer, product, store, promotion, date. Drawn out, the dimensions surround the fact table like the points of a star.</p>
+      a: `<p>A <strong>star schema</strong> gives analysts a simple way to query events by putting them in one large fact table. Use one row per event at the finest level of detail that's useful, such as an order line, a page view or a click. The fact table stores measures like quantity, net price and cost.</p>
+<p>Foreign keys point to small <strong>dimension tables</strong> that describe who, what, where, when, how and why. Examples are customer, product, store, promotion and date. Draw it out and the dimension tables surround the fact table like the points of a star.</p>
 <p><strong>Why warehouses use it</strong>:</p>
 <ul>
-<li>Analytic queries share one shape: filter and group by dimension attributes, aggregate fact columns. That means one big table, a few small joins, and predictable SQL that BI tools can generate.</li>
-<li>Fact tables are huge and wide (often 100+ columns) but each query touches a handful of columns, which is exactly what column-oriented storage is good at.</li>
-<li><strong>Date is a dimension</strong>, not just a timestamp, so calendar attributes such as public holidays, fiscal quarters and weekdays can be queried directly.</li>
-<li>It's <strong>deliberately denormalized</strong> compared with Chapter 2's OLTP advice: dimension attributes are repeated, not normalized, because analysts value simple queries over update efficiency in a read-mostly system.</li>
+<li>Analytic queries follow the same pattern: filter and group by dimension attributes, then aggregate fact columns. That's one big table and a few joins to small tables. BI tools can generate that predictable SQL.</li>
+<li>Fact tables are huge and wide, often 100+ columns. A query usually needs only a handful, which suits column-oriented storage.</li>
+<li><strong>Date is a dimension</strong> rather than just a timestamp. You can query calendar attributes like public holidays, fiscal quarters and weekdays directly.</li>
+<li>Compared with Chapter 2's OLTP advice, a star schema is <strong>deliberately denormalized</strong>. It repeats dimension attributes. In a system that mostly reads, analysts value simple queries more than efficient updates.</li>
 </ul>
-<p><strong>Snowflake schema</strong>: dimensions are normalized further into sub-dimensions (product to brand and category). It's more normalized, with more joins. Analysts usually prefer the simpler star, as popularized by Kimball's dimensional modeling.</p>`,
+<p>A <strong>snowflake schema</strong> normalizes dimensions further into smaller tables. For example, product can point to separate brand and category tables. That means more joins. Analysts usually prefer the simpler star that Kimball's dimensional modeling popularized.</p>`,
       followups: [
-        "When would you snowflake a dimension?",
-        "What grain would you choose for an orders fact table?",
+        "When would you split a dimension into smaller tables in a snowflake schema?",
+        "What grain would you choose for an orders fact table, meaning what does one row represent?",
       ],
       pitfalls: [
         "Applying OLTP normalization rules to a warehouse schema by reflex",
@@ -1144,14 +1165,17 @@ DDIA.registerChapter({
       q: "The product team wants dashboards over two years of order history. Why not query the production PostgreSQL database, and what would you build instead?",
       diff: "medium",
       section: "oltp-vs-olap",
-      a: `<p><strong>The two workloads don't fit together.</strong> Dashboards scan most of two years of history and aggregate a few columns. Production PostgreSQL is tuned for small keyed transactions. The scans compete for disk bandwidth, buffer pool and CPU with customer-facing queries and evict their hot pages, and because PostgreSQL is a row store, every scan reads whole rows even when it needs three columns. Indexes don't help a query that reads most of the table.</p>
-<p><strong>Escalating options</strong>:</p>
+      a: `<p>Keep dashboard scans off the production primary. Start with a read replica if you need something quick, or use a columnar warehouse for large analytics queries.</p>
+<p>Dashboards scan most of two years of history and aggregate just a few columns. Production PostgreSQL is tuned for small transactions that look up data by key. Dashboard scans compete with customer-facing queries for disk bandwidth, buffer pool space and CPU. They also push frequently used pages out of the buffer pool.</p>
+<p>Because PostgreSQL stores data by row, a scan reads whole rows even if you only need three columns. Indexes don't help when a query reads most of the table.</p>
+<p><strong>Options, from simplest to more involved</strong>:</p>
 <ol>
-<li><strong>A read replica</strong>: isolates the load from the primary and is quick to set up. But it's still a row store, so queries stay slow as data grows, and long queries can conflict with replication (query cancellations or replication lag).</li>
-<li><strong>A columnar warehouse</strong> (BigQuery, Snowflake, Redshift, ClickHouse) fed by <strong>ETL/ELT</strong>: nightly or hourly batch loads, or <strong>CDC from the WAL</strong> (e.g. Debezium into Kafka) for minute-level freshness (Chapter 11). Model it as a <strong>star schema</strong>: <code>fact_orders</code> (one row per order line) with date, customer, product and region dimensions.</li>
-<li><strong>Materialized views or rollups</strong> for the hottest dashboards (daily revenue per region), refreshed on a schedule or maintained incrementally.</li>
+<li><strong>A read replica</strong> is quick to set up and keeps the load off the primary. It's still a row store, so queries stay slow as data grows. Long queries can also conflict with replication. The replica may cancel queries or fall behind.</li>
+<li>Use <strong>a columnar warehouse</strong> such as BigQuery, Snowflake, Redshift or ClickHouse. Feed it through ETL/ELT with nightly or hourly batch loads. For freshness on the order of minutes, use change data capture (CDC) from the WAL, for example with Debezium feeding Kafka (Chapter 11). Use a star schema with <code>fact_orders</code> at one row per order line. Add dimensions for date, customer, product and region.</li>
+<li>Use <strong>materialized views or rollups</strong> for the busiest dashboards, such as daily revenue per region. Refresh them on a schedule or update them as new data arrives.</li>
 </ol>
-<p><strong>Requirements to pin down</strong>: how fresh the data must be (that decides batch vs streaming), cost, access control for customer data, and what happens when upstream columns are renamed (schema evolution, Chapter 4). If near-real-time analytics on operational data is a hard requirement, HTAP options (TiDB with TiFlash, SQL Server columnstore indexes) are worth mentioning.</p>`,
+<p>First pin down how fresh the data must be. That tells you whether to use batch loads or streaming. Work out cost and who can access customer data. Decide how the pipeline handles upstream column renames (schema evolution, Chapter 4).</p>
+<p>If near-real-time analytics on operational data is a hard requirement, HTAP options that support both workloads are worth mentioning. Examples include TiDB with TiFlash and SQL Server columnstore indexes.</p>`,
       followups: [
         "How fresh does the data need to be, and how does that change the pipeline?",
         "What is the fact table here and what are the dimensions?",
@@ -1169,13 +1193,15 @@ DDIA.registerChapter({
       q: "Why is column-oriented storage better for analytics?",
       diff: "medium",
       section: "column-storage",
-      a: `<p>Analytic queries scan a huge number of rows but touch only a few columns (<code>SELECT region, SUM(revenue) ... GROUP BY region</code> over a 100-column fact table). In a row store the engine must read, parse and discard whole rows. A column store keeps each column in its own file, <strong>with every file in the same row order</strong>, and gets three wins:</p>
+      a: `<p>A <strong>column store reads only the columns the query needs</strong>. Analytic queries can scan a huge number of rows yet need very few columns. Think of <code>SELECT region, SUM(revenue) ... GROUP BY region</code> on a 100-column fact table.</p>
+<p>A row store has to read and parse entire rows, then discard what it doesn't need. A column store keeps each column in its own file, <strong>with every file in the same row order</strong>. That pays off in three ways:</p>
 <ol>
-<li><strong>Read only the needed columns</strong>: I/O is proportional to the columns touched, not row width. Reading 3 of 100 similar-width columns is about 100/3 ≈ <strong>33x less I/O</strong>.</li>
-<li><strong>Compression</strong>: a column holds one type and often few distinct values (about 200 countries, a handful of statuses). Dictionary encoding (the most common), bitmaps and run-length encoding typically shrink data several times over raw, and much more for sorted low-cardinality columns. <strong>Sort order</strong> is what makes RLE effective: the first sort key forms long runs.</li>
-<li><strong>Vectorized execution</strong>: operators run over cache-sized batches of values in tight loops, often with SIMD, and bitmap AND/OR can evaluate WHERE clauses directly on compressed data.</li>
+<li><strong>Less I/O</strong>: the amount you read depends on the columns you use, not the width of the whole row. Read 3 of 100 similar-width columns and the reduction is about 100/3 ≈ <strong>33x less I/O</strong>.</li>
+<li><strong>Compression</strong>: one column holds one type and often few distinct values, like about 200 countries or a handful of statuses. Dictionary encoding is the most common technique. Along with bitmaps and run-length encoding (RLE), it can typically shrink raw data several times over. The savings can be much larger for sorted columns with few distinct values. Sort order helps RLE because the first sort key forms long runs.</li>
+<li><strong>Vectorized execution</strong>: query operators process batches of values that fit in cache. They do it in tight loops, often with SIMD. Bitmap AND/OR can test WHERE clauses directly on compressed data.</li>
 </ol>
-<p><strong>Where it loses</strong>: fetching one whole row (<code>SELECT * WHERE id = ?</code>) means one read per column file, so a row store wins single-row lookups, and single-row writes are expensive, so column stores buffer writes and merge them in bulk. Also beware the naming trap: Cassandra and HBase "column families" are <em>not</em> column-oriented storage. They store a row's columns together.</p>`,
+<p><strong>Where it loses</strong>: fetching a whole row with <code>SELECT * WHERE id = ?</code> takes a read per column file. A row store is better at single-row lookups. Single-row writes are expensive too, so column stores buffer writes and merge them in bulk.</p>
+<p>Watch the name: Cassandra and HBase "column families" are <em>not</em> column-oriented storage. They store a row's columns together.</p>`,
       followups: [
         "What happens to compression if you sort by a different column?",
         "How do bitmaps evaluate WHERE a AND b?",
@@ -1190,17 +1216,17 @@ DDIA.registerChapter({
       q: "When would a column-oriented store be the wrong choice?",
       diff: "easy",
       section: "column-storage",
-      a: `<p>Column stores win when queries <strong>scan many rows but few columns</strong>. They're the wrong tool when the workload looks like OLTP:</p>
+      a: `<p>Pick a row store if you mostly fetch whole rows or run lots of small transactions (OLTP). Column stores are better when queries <strong>scan many rows but need few columns</strong>.</p>
 <ul>
-<li><strong>Point lookups of whole rows</strong> (<code>SELECT * FROM users WHERE id = ?</code>): a row store reads one contiguous record; a column store does a read per column file and stitches the row together.</li>
-<li><strong>Frequent single-row inserts, updates and deletes</strong>: column files are immutable, compressed and sorted, so writes must be buffered and merged. In ClickHouse, row-at-a-time inserts create a part each and end in a "too many parts" error.</li>
-<li><strong>Many small concurrent transactions with strict latency targets</strong>, like a checkout or a bank transfer: row stores with B-trees and mature concurrency control are built for exactly that.</li>
+<li><strong>Point lookups of whole rows</strong>, like <code>SELECT * FROM users WHERE id = ?</code>: a row store reads one contiguous record. A column store reads each column file and stitches the row together.</li>
+<li><strong>Frequent single-row inserts, updates and deletes</strong>: column files are immutable, compressed and sorted. The engine has to buffer writes and merge them. In ClickHouse, each row-at-a-time insert creates a part. Keep that up and you'll get a "too many parts" error.</li>
+<li><strong>Many small concurrent transactions</strong> with strict latency targets, like a checkout or a bank transfer. Row stores with B-trees and mature concurrency control are built for this.</li>
 <li><strong>Small datasets</strong>, where a row store such as PostgreSQL is simpler and fast enough. Adding a second system and a pipeline has a real cost.</li>
 </ul>
-<p>If you need both, the usual answer is a row store for transactions plus CDC into a column store, or an HTAP engine that keeps both layouts.</p>`,
+<p>If you need both, use a row store for transactions and feed changes into a column store with change data capture (CDC). Another option is an HTAP engine that keeps both layouts.</p>`,
       followups: [
-        "How do column stores make single-row inserts tolerable? (write buffer + bulk merge)",
-        "Are Cassandra's 'column families' columnar? (no)",
+        "How do a write buffer and bulk merges make single-row inserts tolerable?",
+        "Why aren't Cassandra's 'column families' columnar?",
       ],
       pitfalls: [
         "Claiming column stores are always faster",
@@ -1214,17 +1240,17 @@ DDIA.registerChapter({
       q: "How do column stores handle updates efficiently?",
       diff: "hard",
       section: "column-writes-and-cubes",
-      a: `<p>They can't update in place. Column files are compressed and sorted, and rows are identified by <em>position</em>, so inserting one row into the middle of a sorted table would mean rewriting every column file consistently. The standard answer, pioneered by C-Store and Vertica, is to <strong>borrow the LSM idea</strong>:</p>
+      a: `<p>Column stores <strong>buffer writes and merge them in bulk</strong> instead of updating in place. Column files are compressed and sorted, and the engine identifies rows by <em>position</em>. Inserting one row in the middle would mean rewriting every column file to keep them aligned. C-Store and Vertica pioneered the standard approach, which borrows from LSM-trees:</p>
 <ul>
-<li><strong>A write store</strong> in memory (row- or column-oriented, it doesn't matter) absorbs inserts, updates and deletes cheaply.</li>
+<li><strong>A write store</strong> in memory takes inserts, updates and deletes cheaply. It can be row- or column-oriented.</li>
 <li><strong>A read-optimized store</strong> on disk holds sorted, compressed column files.</li>
-<li>When enough writes accumulate, a background process <strong>merges them in bulk</strong> into new column files, which is LSM compaction applied column by column. Queries read both stores and combine the results, and the optimizer hides this, so changes are visible to the next query.</li>
+<li>When enough writes build up, a background process merges them into new column files. That's LSM compaction applied column by column. Queries read both stores and combine the results. The optimizer handles this for you, so changes are visible to the next query.</li>
 </ul>
 <p><strong>Modern equivalents</strong>:</p>
 <ul>
-<li><strong>Vertica</strong>: originally an in-memory WOS plus on-disk ROS with a Tuple Mover; later versions load straight into ROS containers and merge those.</li>
-<li><strong>ClickHouse</strong>: each INSERT creates an immutable <em>part</em>, and background merges combine parts. So batch inserts (thousands of rows) or use async inserts; tiny frequent inserts hit "too many parts". Updates and deletes are mutations that rewrite parts, or lightweight deletes that mark rows.</li>
-<li><strong>Lakehouses</strong> (Iceberg, Delta Lake) over immutable Parquet: <em>copy-on-write</em> rewrites affected files (expensive writes, fast reads); <em>merge-on-read</em> writes delete files that readers apply (cheap writes, slower reads), followed by compaction.</li>
+<li><strong>Vertica</strong> originally had an in-memory write-optimized store (WOS) and an on-disk read-optimized store (ROS), with a Tuple Mover. Later versions load directly into ROS containers and merge those.</li>
+<li><strong>ClickHouse</strong> creates an immutable <em>part</em> for each INSERT. Background merges combine parts. Batch thousands of rows into an insert or use async inserts. Tiny, frequent inserts hit the "too many parts" error. Updates and deletes use mutations that rewrite parts. Lightweight deletes mark rows instead.</li>
+<li><strong>Lakehouses</strong> such as Iceberg and Delta Lake use immutable Parquet. <em>Copy-on-write</em> rewrites affected files, so writes cost more but reads are fast. <em>Merge-on-read</em> writes delete files for readers to apply. That makes writes cheap but reads slower, and compaction follows.</li>
 </ul>`,
       followups: [
         "Why does ClickHouse dislike single-row inserts?",
@@ -1237,17 +1263,17 @@ DDIA.registerChapter({
     },
     {
       id: "q09",
-      q: "Explain the tradeoff of materialized views.",
+      q: "What do you gain and what do you pay for with a materialized view?",
       diff: "medium",
       section: "column-writes-and-cubes",
-      a: `<p>A <strong>virtual view</strong> is a saved query that is expanded every time you query it: always current, no speed-up. A <strong>materialized view</strong> stores the query's result on disk, a denormalized copy, so reads become lookups. The costs:</p>
+      a: `<p>A <strong>materialized view</strong> stores a query's result on disk as a denormalized copy. Reads become lookups, but you have to keep that copy up to date. A <strong>virtual view</strong> is a saved query the engine expands each time you use it. It's always current, but it doesn't speed up the query.</p>
 <ul>
-<li><strong>Write cost</strong>: every base-table change must eventually be reflected in the view, by full recomputation (PostgreSQL's <code>REFRESH MATERIALIZED VIEW</code>, with <code>CONCURRENTLY</code> since 9.4) or by incremental maintenance. That's why they're common in read-heavy warehouses and rare in OLTP.</li>
+<li><strong>Write cost</strong>: every change to a source table must eventually make it into the view. You can recompute the whole result or update only the affected parts. PostgreSQL recomputes with <code>REFRESH MATERIALIZED VIEW</code> and has supported <code>CONCURRENTLY</code> since 9.4. The upkeep is why materialized views are common in read-heavy warehouses and rare in OLTP.</li>
 <li><strong>Staleness</strong>: with periodic refresh, the view lags the data by up to one refresh interval.</li>
-<li><strong>Inflexibility</strong>: it only answers the questions it was built for. A <strong>data cube</strong>, a grid of aggregates over several dimensions, can't answer "what share of revenue comes from items over $100?" unless price is a dimension.</li>
-<li><strong>Aggregate choice</strong>: store <strong>decomposable</strong> aggregates (SUM, COUNT, MIN, MAX) so cells can be rolled up. Store SUM and COUNT, not AVG: averages of averages are wrong. Medians and exact distinct counts don't roll up; use sketches such as HyperLogLog.</li>
+<li><strong>Inflexibility</strong>: a view only answers the questions it was built for. A <strong>data cube</strong> is a grid of aggregates over several dimensions. It can't answer "what share of revenue comes from items over $100?" unless price is a dimension.</li>
+<li><strong>Aggregate choice</strong>: use <strong>decomposable</strong> aggregates like SUM, COUNT, MIN and MAX. You can combine them across cells to get totals or other summaries. Store SUM and COUNT instead of AVG: averaging averages gives the wrong result. Medians and exact distinct counts don't roll up. Use sketches such as HyperLogLog instead.</li>
 </ul>
-<p><strong>Modern practice</strong>: ClickHouse materialized views act as insert triggers that feed aggregating tables; Druid rolls up at ingestion; streaming engines (Materialize, RisingWave, Flink) maintain views incrementally as events arrive (Chapters 11–12). Keep the raw facts and materialize only the hot paths.</p>`,
+<p>ClickHouse materialized views work like insert triggers that feed aggregating tables. Druid rolls up data as it comes in. Streaming engines such as Materialize, RisingWave and Flink update views incrementally as events arrive (Chapters 11–12). Keep the raw facts and materialize only the busiest queries.</p>`,
       followups: [
         "Which aggregates can be rolled up from a cube's cells?",
         "How would you keep a view fresh without recomputing it from scratch?",
@@ -1259,21 +1285,21 @@ DDIA.registerChapter({
     },
     {
       id: "q-data-cube-limits",
-      q: "Your BI team wants every dashboard query precomputed in an OLAP cube. What will work and what won't?",
+      q: "Your BI team wants to precompute every dashboard query in an OLAP cube. Which queries will that work for, and which won't it handle?",
       diff: "medium",
       section: "column-writes-and-cubes",
-      a: `<p><strong>What works</strong>: group-bys over the cube's chosen dimensions with <strong>decomposable aggregates</strong> are instant lookups. SUM, COUNT, MIN and MAX roll up from cells, and AVG works if you store SUM and COUNT. "Revenue per store per day" or "units per product per month" read a few precomputed cells instead of millions of facts.</p>
-<p><strong>What doesn't</strong>:</p>
+      a: `<p>A cube makes queries on its chosen dimensions instant lookups if the aggregates can be combined across cells. Those are <strong>decomposable aggregates</strong>: SUM, COUNT, MIN and MAX roll up from cells. AVG works if you store SUM and COUNT. "Revenue per store per day" or "units per product per month" reads a few precomputed cells instead of millions of facts.</p>
+<p><strong>Where a cube falls short</strong>:</p>
 <ul>
-<li><strong>Filters on non-dimension attributes</strong>: "sales of items priced over $100" is impossible if price isn't a dimension, and making every attribute a dimension explodes the cube.</li>
-<li><strong>Non-decomposable aggregates</strong>: medians, percentiles and exact distinct counts can't be combined from cells. You need approximate sketches (HyperLogLog, t-digest) stored per cell.</li>
+<li><strong>Filters on other attributes</strong>: the cube can't answer "sales of items priced over $100" if price isn't a dimension. Making every attribute a dimension makes the cube balloon.</li>
+<li><strong>Non-decomposable aggregates</strong>: you can't combine medians, percentiles or exact distinct counts from individual cells. For approximate answers, store sketches such as HyperLogLog or t-digest in each cell.</li>
 <li><strong>New questions</strong>: a new dimension or a changed definition means a rebuild.</li>
-<li><strong>Size</strong>: cells grow with the <em>product</em> of dimension cardinalities, and d dimensions give 2^d group-by combinations (5 dimensions → 32).</li>
-<li><strong>Refresh cost and staleness</strong>: someone has to keep it current as facts arrive, and late or corrected facts must update old cells.</li>
+<li><strong>Size</strong>: the number of cells grows with the <em>product</em> of the number of distinct values in each dimension. With d dimensions there are 2^d group-by combinations: 5 dimensions give you 32.</li>
+<li><strong>Refresh cost and staleness</strong>: you have to keep the cube current as facts arrive. Late or corrected facts mean updating old cells.</li>
 </ul>
-<p><strong>Recommendation</strong>: keep the raw facts in a columnar warehouse, which handles most ad hoc queries fast enough, and precompute only the hot dashboard paths. Modern options are rollups and materialized views in ClickHouse or Druid, or incremental view maintenance in a streaming system, rather than a classic MOLAP cube for everything.</p>`,
+<p>Keep the raw facts in a columnar warehouse. It can handle most ad hoc queries fast enough, so precompute only the busiest dashboard queries. Instead of building a classic MOLAP cube for everything, use rollups and materialized views in ClickHouse or Druid. You can also update views incrementally in a streaming system.</p>`,
       followups: [
-        "How many group-by combinations does a 5-dimension cube have? (2^5 = 32)",
+        "Why does a 5-dimension cube have 2^5 = 32 group-by combinations?",
         "How would you keep the cube fresh as new facts arrive?",
       ],
       pitfalls: [

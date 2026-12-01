@@ -1,10 +1,12 @@
 // Chapter 1 deep dive, part 1 (hook + first half of the sections). Authoring guide: docs/AUTHORING.md
 DDIA.registerDeepDive("ch1", {
   hook: `
-<p>Imagine a five-person startup with a photo-sharing app. (The company and the night below are hypothetical, but each piece of it is a common way for things to go wrong.) Under the hood the app is four off-the-shelf systems glued together by the team's own code: PostgreSQL holds users and photo records, Redis caches hot feeds, Elasticsearch powers search, and a job queue hands new uploads to workers that make thumbnails.</p>
-<p>At 9:02 pm on a Friday, a celebrity with 30 million followers links to the app. Within ten minutes traffic is 40 times normal and the database primary is pinned at 100% CPU. The dashboard's <em>average</em> response time still looks tolerable. Meanwhile the 99th percentile has gone from 200 ms to 9 seconds, and one upload in a hundred times out. Trying to help, an engineer raises the cache size in the config file and pushes it to every server at once. The file has a typo, and the whole site goes down.</p>
+<p>Imagine a five-person startup with a photo-sharing app. The company and the night below are made up, but these are common ways for things to go wrong. Under the hood, the team's own code ties four off-the-shelf systems together. PostgreSQL holds users and photo records, Redis caches hot feeds, and Elasticsearch handles search. A job queue sends new uploads to workers that make thumbnails.</p>
+<p>At 9:02 pm on a Friday, a celebrity with 30 million followers links to the app. Within ten minutes, traffic is 40 times normal and the database primary is pinned at 100% CPU. Yet the dashboard's <em>average</em> response time still looks tolerable. Meanwhile, the 99th percentile has jumped from 200 ms to 9 seconds, and one upload in a hundred times out.</p>
+<p>To help, an engineer raises the cache size in the config file and pushes it to every server at once. A typo in the file takes down the whole site.</p>
 <p>Six months later the app is doing fine, bigger than ever. But nobody dares touch the cache-invalidation code someone wrote at 2 am that night.</p>
-<p>That one night contains this whole chapter. The typo and the outage are about <strong>reliability</strong>: the difference between a fault and a failure, and why human changes cause so many outages. The celebrity link and the 9-second p99 are about <strong>scalability</strong>: which load parameter matters, how fan-out multiplies work, and why averages hide pain. The code nobody will touch is about <strong>maintainability</strong>: operability and accidental complexity. And for the parent who stored every photo of their children in that app, a corrupted database is not a minor bug. That is why these three concerns frame the entire book.</p>`,
+<p>That one night contains this whole chapter. The typo and the outage are about <strong>reliability</strong>: how a fault differs from a failure, and why human changes cause so many outages. The celebrity link and the 9-second p99 are about <strong>scalability</strong>. Which load parameter matters, and how does fan-out multiply the work? The dashboard shows how an average can hide the slowdown.</p>
+<p>The code nobody will touch is about <strong>maintainability</strong>: operability and accidental complexity. For the parent who stored every photo of their children in that app, a corrupted database is not a minor bug. That's why these three concerns frame the entire book.</p>`,
   sections: [
     // ------------------------------------------------------------------
     {
@@ -13,10 +15,11 @@ DDIA.registerDeepDive("ch1", {
       kicker: "Motivation",
       concepts: ["data-intensive", "composite-data-system", "nonfunctional-requirements"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>When you upload a photo, the app has to save it, make it show up in search and make a thumbnail. If you build the app, it's your job to make sure all those pieces work together.</p>` },
         {
           type: "problem",
-          html: `<p>The textbook picture of a web app is one program talking to one relational database. Real features don't look like that. Posting a photo in our hypothetical app writes a row to PostgreSQL, deletes a stale entry in Redis, updates an Elasticsearch document and enqueues a thumbnail job, because no single tool is good at durable storage, fast lookups, full-text search and background work all at once.</p>
-<p>The naive mental model treats each tool as a black box and assumes its guarantees add up to guarantees for the whole. They don't. If the app writes the database and then crashes before it touches the cache, users keep seeing the old caption until the cache entry expires. PostgreSQL did its job, and so did Redis. The <em>system</em> is still wrong, and no component's documentation will warn you.</p>`,
+          html: `<p>The textbook picture of a web app is one program talking to one relational database. Real features don't look like that. Posting a photo in our hypothetical app writes a row to PostgreSQL. It also deletes a stale entry in Redis, updates an Elasticsearch document and enqueues a thumbnail job. No single tool is good at durable storage, fast lookups, full-text search and background work all at once.</p>
+<p>It's tempting to treat each tool as a black box and assume its guarantees cover the whole system. They don't. Suppose the app writes the database, then crashes before it touches the cache. Users keep seeing the old caption until the cache entry expires. PostgreSQL did its job, and so did Redis. The <em>system</em> is still wrong, and no component's documentation will warn you.</p>`,
         },
         {
           type: "idea",
@@ -24,7 +27,7 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>Many applications today are <strong>data-intensive</strong> rather than compute-intensive. Raw CPU power is rarely what limits them. The hard parts are the amount of data, how complex it is, and how fast it changes. A photo app does very little arithmetic; it spends its life storing, finding, copying and invalidating bytes.</p>
+          html: `<p>Many applications today are <strong>data-intensive</strong> rather than compute-intensive. Raw CPU power is rarely what limits them. The hard parts are the amount of data, its complexity, and how fast it changes. A photo app does very little arithmetic. It spends its life storing, finding, copying and invalidating bytes.</p>
 <p>Such applications are assembled from a handful of standard building blocks, each with one job:</p>
 <ul>
 <li><strong>Databases</strong> store data so that you, or another program, can find it again later.</li>
@@ -33,12 +36,12 @@ DDIA.registerDeepDive("ch1", {
 <li><strong>Stream processing</strong> sends messages to other processes, to be handled asynchronously.</li>
 <li><strong>Batch processing</strong> periodically crunches a large pile of accumulated data.</li>
 </ul>
-<p>These blocks are so well packaged that most engineers never write a storage engine; they pick one. Even picking is harder than it sounds, because there are many databases with different characteristics and many ways to build a cache. And a real feature usually needs several blocks at once, wired together like this:</p>`,
+<p>These blocks come so well packaged that most engineers pick a storage engine rather than write one. Even picking is harder than it sounds. Databases have different characteristics, and there are many ways to build a cache. A real feature usually needs several blocks at once, wired together like this:</p>`,
         },
         {
           type: "diagram",
           title: "One API, five systems behind it",
-          caption: "The client sees a single API. Behind it, application code tries the cache first, falls back to the database, sends keyword queries to the search index and hands slow work to a queue. The amber dashed arrows are the part no vendor supplies: keeping the cache and the index in step with the database on every write.",
+          caption: "The client sees a single API. Behind it, application code tries the cache first and falls back to the database. It sends keyword queries to the search index and hands slow work to a queue. No vendor supplies the amber dashed arrows: your code must keep the cache and index in step with the database on every write.",
           svg: `<svg viewBox="0 0 400 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A client calls an API backed by application code, which talks to a cache, a primary database, a search index and a message queue feeding async workers">
 <defs>
 <marker id="c1ds-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-muted)"/></marker>
@@ -87,13 +90,15 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Why lump them together as "data systems"?</h3>
-<p>The traditional categories are blurring. Redis, a datastore, is widely used as a message queue. Apache Kafka, a message queue, offers durability that looks a lot like a database's. New tools are built for a range of uses rather than one box on a diagram, so it makes more sense to treat them all as <strong>data systems</strong> with different trade-offs.</p>
-<p>More importantly, once no single tool covers your requirements, you split the work into tasks that each tool does well and stitch them together with application code. The API in front hides all of it from clients. At that point you have built a new, special-purpose data system out of general-purpose parts, and you are its designer. A promise such as "after a write, clients never see the old value from the cache" exists nowhere except in your code. Making such promises robust, instead of relying on fragile dual writes from application code, is the subject of Chapters 11 (change data capture) and 12 (derived data).</p>
+<p>The traditional categories are blurring. Redis is a datastore, but people widely use it as a message queue. Apache Kafka is a message queue with durability that looks a lot like a database's. New tools often cover several uses rather than one box on a diagram. It makes more sense to treat them all as <strong>data systems</strong> with different trade-offs.</p>
+<p>When no single tool meets all your requirements, give each tool the tasks it does well and join them with application code. The API hides the pieces from clients. You've built a special-purpose data system out of general-purpose parts, and you're its designer.</p>
+<p>A promise such as "after a write, clients never see the old value from the cache" exists only in your code. Chapter 11 covers change data capture, and Chapter 12 covers derived data. They explain how to keep those promises without fragile dual writes from application code.</p>
 <h3>A race that needs no crash</h3>
-<p>Crashes are the obvious way to break that promise, but an ordinary race is enough. (This example goes beyond the book.) Reader R misses in the cache and reads version 1 from the database. Before R finishes, writer W updates the database to version 2 and deletes the cache key. Then R, slightly late, puts version 1 into the cache, where it stays until it expires. Every component behaved exactly as documented, and users now see stale data. Facebook's memcache paper calls these <em>stale sets</em> and added leases to prevent them. Chapter 7 (race conditions) and Chapter 11 (keeping derived data in sync) treat such races systematically; for now, notice that they are yours to handle.</p>
+<p>A crash can break that promise, but so can an ordinary race. Here's an example beyond the book. Reader R misses in the cache and reads version 1 from the database. Before R finishes, writer W updates the database to version 2 and deletes the cache key. Then R puts version 1 into the cache, where it stays until it expires.</p>
+<p>Every component did what its docs said it would, yet users see stale data. Facebook's memcache paper calls these <em>stale sets</em> and describes the leases Facebook added to prevent them. Chapter 7 covers race conditions, and Chapter 11 covers keeping derived data in sync. These races are yours to handle.</p>
 <h3>The questions you now own</h3>
-<p>Designing a data system raises questions no single component answers. How do you keep data correct and complete when something goes wrong inside? How do you give consistently good performance while parts are degraded? How do you scale to more load? What does a good API for the whole look like? The answers also depend on non-technical forces: the team's skills and experience, legacy dependencies, the deadline, the organization's tolerance for risk, and regulation.</p>
-<p>Requirements come in two kinds. <strong>Functional requirements</strong> say what the system does: store photos, return a feed, search by tag. <strong>Nonfunctional requirements</strong> are general properties such as security, reliability, compliance, scalability, compatibility and maintainability. Two systems with identical features can differ wildly in these, and they are what bite at 9 pm on a Friday. The book concentrates on three.</p>`,
+<p>Designing a data system raises questions no single component answers. How do you keep data correct and complete when something goes wrong inside? How do you give consistently good performance while parts are degraded? How do you scale to more load? What does a good API for the whole look like? Non-technical forces also shape the answers. They include the team's skills and experience, legacy dependencies and the deadline. Regulation matters too, as does the organization's tolerance for risk.</p>
+<p>Requirements come in two kinds. <strong>Functional requirements</strong> say what the system does: store photos, return a feed, search by tag. <strong>Nonfunctional requirements</strong> are general properties such as security, reliability, compliance, scalability, compatibility and maintainability. Two systems with identical features can differ wildly in these properties. They are what bite at 9 pm on a Friday. The book concentrates on three.</p>`,
         },
         {
           type: "compare",
@@ -119,7 +124,7 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "callout",
           tone: "mistake",
-          html: `<p>"We chose PostgreSQL (or DynamoDB, or MongoDB), so our data layer is solved." Not quite: the composition is the system. Its correctness lives in the gaps between components: the cache that missed an invalidation, the index updated before the transaction committed, the queue message delivered twice. Most of this book explains how each piece behaves under faults and concurrency, precisely so you can compose them safely.</p>`,
+          html: `<p>"We chose PostgreSQL (or DynamoDB, or MongoDB), so our data layer is solved." Not quite. The composition is the system, and its correctness lives in the gaps between components. The cache might miss an invalidation. The index might update before the transaction commits. A queue might deliver a message twice. Most of this book explains how each piece behaves under faults and concurrency, so you can combine the pieces safely.</p>`,
         },
         {
           type: "realworld",
@@ -129,14 +134,14 @@ DDIA.registerDeepDive("ch1", {
               title: "Memcache in front of MySQL",
               year: "2013",
               tag: "paper",
-              html: `<p>"Scaling Memcache at Facebook" (NSDI 2013) describes a look-aside cache: web servers read memcache, fall back to MySQL on a miss and fill the cache; on a write they update MySQL and then delete the cache key. Daemons called mcsqueal tail each database's commit log and broadcast deletes to the cache clusters in its region, and <em>leases</em> were added against stale sets and thundering herds. Cache consistency was the application's job.</p>`,
+              html: `<p>"Scaling Memcache at Facebook" (NSDI 2013) describes a look-aside cache. Web servers read memcache, fall back to MySQL on a miss and fill the cache. On a write, they update MySQL and then delete the cache key. Daemons called mcsqueal tail each database's commit log. They broadcast deletes to the cache clusters in its region. Facebook added <em>leases</em> to guard against stale sets and thundering herds. Cache consistency was the application's job.</p>`,
             },
             {
               org: "The New York Times",
               title: "A message log as the source of truth",
               year: "2017",
               tag: "Kafka",
-              html: `<p>The NYT described storing every article it has published since 1851 in a single Kafka topic, the "Monolog", and building search indexes and other services from it. A "message queue" acting as the durable store.</p>`,
+              html: `<p>The New York Times (NYT) described how it stored every article it had published since 1851 in a single Kafka topic called the "Monolog". It built search indexes and other services from that topic. Here, a "message queue" is the durable store.</p>`,
             },
             {
               org: "Redis",
@@ -148,19 +153,20 @@ DDIA.registerDeepDive("ch1", {
               org: "PostgreSQL",
               title: "One database, many roles",
               tag: "SQL",
-              html: `<p>JSONB (9.4, 2014) brought document-style storage, and <code>FOR UPDATE SKIP LOCKED</code> (9.5, 2016) made it practical to run job queues in ordinary tables. One database now covers roles that used to need separate systems.</p>`,
+              html: `<p>JSONB (9.4, 2014) brought document-style storage. <code>FOR UPDATE SKIP LOCKED</code> (9.5, 2016) made job queues practical in ordinary tables. One database now covers roles that used to need separate systems.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Since the book appeared, the boundaries have blurred further in both directions. PostgreSQL absorbed queue, document and (through the pgvector extension) vector-search roles; Redis gained a persistent log type; and some teams keep data in Kafka indefinitely as a system of record. Both "just use Postgres" and "a specialized store for each job" are live strategies today. Choosing between them is exactly this chapter's trade-off: fewer moving parts (operability, simplicity) against each part's ceiling (scalability, specialized features).</p>`,
+          html: `<p>Since the book appeared, the boundaries have blurred further in both directions. PostgreSQL now handles queues and documents. The pgvector extension adds vector search. Redis gained a persistent log type, and some teams keep data in Kafka indefinitely as a system of record. Both "just use Postgres" and "a specialized store for each job" are live strategies today. The trade-off is fewer moving parts against each part's ceiling. The first helps operability and simplicity; the second affects scalability and specialized features.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>In a design interview, drawing boxes labelled "cache", "DB" and "search" is the easy part. Interviewers probe the arrows: <em>What if the database write succeeds and the cache delete fails? Which store is the source of truth? How does the search index catch up, and how stale may it be?</em> A strong answer names the source of truth, states the guarantee between components ("search may lag by a few seconds; the profile page always reads the database"), and says how it is enforced: delete-after-write with a TTL as a backstop, or change data capture from the database's log (Chapter 11) instead of dual writes from application code.</p>`,
+          html: `<p>Drawing boxes labelled "cache", "DB" and "search" is the easy part. Interviewers want to know what happens between those boxes: <em>What if the database write succeeds and the cache delete fails? Which store is the source of truth? How does the search index catch up, and how stale may it be?</em></p>
+<p>A good answer goes like this: name the source of truth, then say what each component promises. For example, search may lag by a few seconds, but the profile page always reads the database. Explain how you'd enforce it. Delete the cache entry after a write, with an expiry time (TTL) as a backstop. Or use change data capture from the database's log (Chapter 11) instead of dual writes from application code.</p>`,
         },
         {
           type: "quiz",
@@ -172,7 +178,7 @@ DDIA.registerDeepDive("ch1", {
             "Nobody's: caches and indexes are allowed to be wrong",
           ],
           answer: 2,
-          explain: "Each component did exactly what it promises. The promise that the cache and the search index reflect the database exists only in your application code, so you, as the data-system designer, are responsible for it. Option D is tempting because derived copies often lag, but users still see a wrong result: 'eventually right' is a guarantee you have to design on purpose, for example with change data capture (Chapters 11 and 12).",
+          explain: "Each component did exactly what it promises. Only your application code promises that the cache and search index reflect the database. As the data-system designer, you are responsible for that promise. Option D is tempting because derived copies often lag, but users still see a wrong result. 'Eventually right' is a guarantee you must design on purpose, for example with change data capture (Chapters 11 and 12).",
         },
       ],
     },
@@ -183,14 +189,15 @@ DDIA.registerDeepDive("ch1", {
       kicker: "Reliability",
       concepts: ["reliability", "fault-vs-failure", "fault-tolerance", "chaos-engineering", "availability"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Servers crash and people make mistakes, but users don't have to see an outage. Design the system to work around broken parts, and test that protection before you need it.</p>` },
         {
           type: "problem",
-          html: `<p>Hypothetical: a team running a 200-server service sets the goal "nothing ever breaks". They buy premium hardware, freeze changes over the holidays, and treat every incident as a lapse in vigilance. Then a disk dies on a holiday weekend. The failover script, last run 18 months ago, fails because a hostname has changed. A one-disk problem becomes a six-hour outage.</p>
-<p>At this scale, prevention can't push faults to zero, and recovery code that never runs quietly rots. The team needs words that separate the broken part from the outage users see, and a goal that treats faults as routine while stopping them from spreading.</p>`,
+          html: `<p>Imagine a hypothetical team running a 200-server service with the goal "nothing ever breaks". They buy premium hardware, freeze changes over the holidays, and treat every incident as a lapse in vigilance. Then a disk dies on a holiday weekend. The failover script last ran 18 months ago, and it fails because a hostname has changed. A one-disk problem becomes a six-hour outage.</p>
+<p>At this scale, prevention can't push faults to zero. Recovery code that never runs quietly rots. The team needs words that separate a broken part from the outage users see. Its goal should treat faults as routine while stopping them from spreading.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Faults are inevitable, so design for <strong>fault tolerance</strong>: stop component faults from turning into user-visible failures, and keep that machinery honest by injecting faults on purpose.</p>`,
+          html: `<p>Faults are inevitable, so design for <strong>fault tolerance</strong>: stop broken parts from causing failures that users see. Inject faults on purpose to test that your defenses still work.</p>`,
         },
         {
           type: "text",
@@ -205,8 +212,8 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "diagram",
-          title: "From fault to (no) failure",
-          caption: "Fault tolerance is everything between a fault and a failure: noticing the broken part, routing around it, and having spare capacity to absorb its load. Break any link and the red path wins.",
+          title: "From fault to no failure",
+          caption: "Fault tolerance covers everything between a fault and a failure. Notice the broken part, route around it, and use spare capacity to absorb its load. Break any link and the red path wins.",
           svg: `<svg viewBox="0 0 400 316" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A fault is detected and contained so users are unaffected; if it is not detected or there is no spare capacity, it becomes a failure">
 <defs>
 <marker id="c1fc-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill: var(--viz-muted)"/></marker>
@@ -242,8 +249,8 @@ DDIA.registerDeepDive("ch1", {
           type: "text",
           html: `<h3>Faults versus failures</h3>
 <p>A <strong>fault</strong> is one component deviating from its specification: a dead disk, a crashed process, a slow network link. A <strong>failure</strong> is the system as a whole no longer providing the service users need. Faults happen to parts; failures happen to users.</p>
-<p>Systems that anticipate faults and cope with them are <strong>fault-tolerant</strong> (or resilient). The goal isn't zero faults, which is impossible, but machinery that keeps faults from turning into failures. Tolerance is always relative to named faults, because you can't tolerate everything: surviving a black hole swallowing the Earth would need web hosting in space. So a reliability design should say which faults it handles ("loss of any one machine", "loss of one availability zone") and which it doesn't.</p>
-<p>Since a fault's probability never reaches zero, it is usually better to design to <em>tolerate</em> faults than to count on preventing them.</p>
+<p>Systems that anticipate faults and cope with them are <strong>fault-tolerant</strong>, or resilient. The goal isn't zero faults, which is impossible. Instead, build machinery that keeps faults from turning into failures. Fault tolerance is always relative to specific faults: no system can handle everything. Surviving a black hole swallowing the Earth would need web hosting in space. Say what your design can handle, such as "loss of any one machine" or "loss of one availability zone", and what it can't.</p>
+<p>A fault's probability never reaches zero. It is usually better to design to <em>tolerate</em> faults than to count on preventing them.</p>
 <h3>Measuring availability: the nines</h3>
 <p>The book doesn't use them, but interviewers will: availability targets are quoted in "nines", each a downtime budget.</p>`,
         },
@@ -264,10 +271,10 @@ DDIA.registerDeepDive("ch1", {
           type: "text",
           html: `<p>Where does downtime come from? A standard approximation from reliability engineering (not from the book) is</p>
 <span class="formula">availability ≈ MTTF / (MTTF + MTTR)</span>
-<p>where <strong>MTTF</strong> is the mean time to failure and <strong>MTTR</strong> the mean time to recover. Only the ratio MTTR / MTTF matters, so halving recovery time buys exactly as much as halving how often things break. A service that fails about once a month (730 hours) and takes an hour to recover is at about 99.86%; cut recovery to six minutes and it reaches about 99.99% without breaking any less often. Fast detection, automatic failover and quick rollback are reliability features, not just operational hygiene.</p>
+<p>where <strong>MTTF</strong> is the mean time to failure and <strong>MTTR</strong> the mean time to recover. Only the ratio MTTR / MTTF matters. Halving recovery time buys exactly as much as halving how often things break. Suppose a service fails about once a month (730 hours) and takes an hour to recover. It is at about 99.86%. Cut recovery to six minutes and it reaches about 99.99%, without breaking any less often. Fast detection, automatic failover and quick rollback are reliability features. Each cuts the time users spend waiting for service to return.</p>
 <h3>Composing availability</h3>
-<p>The arithmetic of dependencies (again beyond the book): if a request needs <em>all</em> of k dependencies, its availability is at best their product. Five dependencies at 99.9% give 0.999<sup>5</sup> ≈ 99.5%, about 44 hours of downtime a year, five times worse than any single part. If <em>any one</em> of several replicas will do, the service is down only when all are: two replicas at 99% give 1 − 0.01 × 0.01 = 99.99%.</p>
-<p>That second formula assumes the replicas fail <strong>independently</strong>. If both run the same buggy release or get the same bad config, they fail together and you're back near 99%. Treat it as an upper bound, never a promise. The next section shows which kinds of faults are independent and which are not.</p>`,
+<p>Here is another piece of arithmetic that goes beyond the book. If a request needs <em>all</em> of k dependencies, its availability is at best their product. Five dependencies at 99.9% give 0.999<sup>5</sup> ≈ 99.5%. That is about 44 hours of downtime a year, five times worse than any single part. If <em>any one</em> of several replicas will do, the service is down only when all are down. Two replicas at 99% then give 1 − 0.01 × 0.01 = 99.99%.</p>
+<p>That second formula assumes the replicas fail <strong>independently</strong>. Both might run the same buggy release or get the same bad config. Then they fail together, and you're back near 99%. Treat the formula as an upper bound, never a promise. The next section shows which kinds of faults are independent and which are not.</p>`,
         },
         {
           type: "diagram",
@@ -314,15 +321,15 @@ DDIA.registerDeepDive("ch1", {
           type: "callout",
           tone: "insight",
           title: "Tolerate rather than prevent, except for security",
-          html: `<p>For faults you can recover from (a dead disk, a crashed process), designing to tolerate them beats betting on preventing them. Security is the main exception. If an attacker has read your users' data, no failover undoes it, so for security faults prevention has to come first. This chapter, like most of the book, is about the curable kind.</p>`,
+          html: `<p>For faults you can recover from, such as a dead disk or a crashed process, tolerance beats betting on prevention. Security is the main exception. If an attacker has read your users' data, no failover undoes it. For security faults, prevention has to come first. This chapter, like most of the book, is about the curable kind.</p>`,
         },
         {
           type: "text",
           html: `<h3>Break things on purpose</h3>
-<p>A counterintuitive practice follows: deliberately <strong>raise</strong> the rate of faults, for example by killing random processes without warning. Many serious bugs are really poor error handling, like the "replica unreachable" code path that last ran in a test years ago. Injecting faults continuously keeps that machinery exercised, so you find it broken on a Tuesday afternoon rather than during a real outage. This is now called <strong>chaos engineering</strong>; Netflix's Chaos Monkey is the classic example.</p>
+<p>Here is a counterintuitive practice: deliberately <strong>raise</strong> the rate of faults. For example, kill random processes without warning. Many serious bugs are really poor error handling. Think of the "replica unreachable" code path that last ran in a test years ago. Injecting faults continuously keeps that machinery exercised. You find it broken on a Tuesday afternoon, not during a real outage. This is now called <strong>chaos engineering</strong>, and Netflix's Chaos Monkey is the classic example.</p>
 <h3>Does reliability matter for ordinary apps?</h3>
-<p>It isn't only for nuclear plants and air traffic control. Bugs in business software cost productivity (and legal risk if figures are reported wrongly); e-commerce outages cost revenue and reputation. Even a seemingly unimportant app has a responsibility to users: think of the parent whose children's photos all live in it.</p>
-<p>Sometimes cutting reliability is right, as for a prototype in an unproven market or a service with very thin margins. Just make that choice deliberately, rather than discovering it in a postmortem.</p>`,
+<p>It isn't only for nuclear plants and air traffic control. Bugs in business software cost productivity. Wrongly reported figures also bring legal risk, and e-commerce outages cost revenue and reputation. Even a seemingly unimportant app has a responsibility to users. Think of the parent whose children's photos all live in it.</p>
+<p>Sometimes cutting reliability is right, as for a prototype in an unproven market or a service with very thin margins. Make that choice deliberately rather than discovering it in a postmortem.</p>`,
         },
         {
           type: "realworld",
@@ -332,7 +339,7 @@ DDIA.registerDeepDive("ch1", {
               title: "Chaos Monkey and friends",
               year: "2010–2012",
               tag: "chaos",
-              html: `<p>Netflix built Chaos Monkey to terminate production instances at random during business hours, so every service had to survive instance loss. It was first described in a December 2010 Netflix blog post ("5 Lessons We've Learned Using AWS"), expanded on in the 2011 "Simian Army" post, and open-sourced in 2012. A sibling, Chaos Kong, simulates losing an entire AWS region.</p>`,
+              html: `<p>Netflix built Chaos Monkey to terminate production instances at random during business hours. Every service had to survive instance loss. Netflix first described it in a December 2010 blog post, "5 Lessons We've Learned Using AWS". The 2011 "Simian Army" post expanded on it, and Netflix open-sourced it in 2012. A sibling, Chaos Kong, simulates losing an entire AWS region.</p>`,
             },
             {
               org: "Google",
@@ -356,27 +363,29 @@ DDIA.registerDeepDive("ch1", {
           prosLabel: "What fault tolerance buys",
           consLabel: "What it costs",
           pros: [
-            "Faults stay invisible to users: no lost revenue, data or trust from a dead disk or a crashed node.",
+            "Faults stay invisible to users. A dead disk or crashed node costs no revenue, data or trust.",
             "Routine operations become non-events: rolling upgrades, machine replacements and failovers.",
-            "Recovery paths stay tested, because you exercise them all the time.",
+            "Recovery paths stay tested because you exercise them all the time.",
           ],
           cons: [
             "Spare capacity and redundant hardware cost money and sit idle most of the time.",
             "Retries, failover logic and fault-injection tooling are code you must write, test and maintain.",
-            "Every recovery mechanism is a new place for bugs: a failover that fires wrongly can cause the outage it was meant to prevent.",
+            "Every recovery mechanism is a new place for bugs. A failover that fires wrongly can cause the outage it was meant to prevent.",
             "For a prototype or a very thin-margin service, consciously accepting lower reliability can be the right business call.",
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Fault injection grew from Netflix tooling into a discipline. The <em>Principles of Chaos Engineering</em> manifesto (mid-2010s) framed it as experiments: define steady state, form a hypothesis, inject real-world faults, and look for a difference. Cloud providers now sell it as a managed service: AWS Fault Injection Simulator launched in 2021, since renamed AWS Fault Injection Service.</p>
-<p>Site Reliability Engineering practice also turned "how reliable should we be?" into an explicit number. A <strong>service level objective</strong>, say 99.9% of requests succeeding over 30 days, leaves an <strong>error budget</strong> of 0.1%. While budget remains, teams ship quickly; once it's spent, they slow down and invest in reliability.</p>`,
+          html: `<p>Fault injection grew from Netflix tooling into a discipline. The <em>Principles of Chaos Engineering</em> manifesto (mid-2010s) framed it as experiments. Define steady state, form a hypothesis and inject real-world faults. Then look for a difference. Cloud providers now sell fault injection as a managed service. AWS Fault Injection Simulator launched in 2021 and was renamed AWS Fault Injection Service.</p>
+<p>Site Reliability Engineering practice also turned "how reliable should we be?" into an explicit number. A <strong>service level objective</strong> might require 99.9% of requests to succeed over 30 days. That leaves an <strong>error budget</strong> of 0.1%. While budget remains, teams ship quickly. Once it's spent, they slow down and invest in reliability.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"How would you make this reliable?" A weak answer says "add replicas". A strong answer names the faults first ("we tolerate the loss of any single machine and any one availability zone; we don't survive a region outage"), then the mechanism for each (replication, health checks, automatic failover), then the recovery time ("failover within 30 seconds"), and finally how you know it works (fault-injection tests, game days). Mentioning that faster recovery counts as much as fewer failures, and that redundancy math assumes independent faults, signals real operational experience.</p>`,
+          html: `<p>"How would you make this reliable?" Interviewers want to hear how you would handle specific faults; "add replicas" isn't enough.</p>
+<p>A good answer goes like this: "We tolerate the loss of any single machine and any one availability zone. We don't survive a region outage." For each fault, say how replication, health checks and automatic failover help. Give a recovery target like "failover within 30 seconds" and say how fault-injection tests and game days check it.</p>
+<p>Two details show you understand the trade-off: faster recovery counts as much as fewer failures, and the redundancy math assumes independent faults.</p>`,
         },
         {
           type: "quiz",
@@ -388,7 +397,7 @@ DDIA.registerDeepDive("ch1", {
             "Both a fault and a failure, because a component stopped working",
           ],
           answer: 1,
-          explain: "A fault is a component deviating from its spec (the crashed server); a failure is the system as a whole not providing its service to users. Fault tolerance (the load balancer plus spare capacity) kept the first from becoming the second. Option D is the tempting one, but it mixes up the component level and the system level: a component stopping is a fault, and it only becomes a failure if users lose service.",
+          explain: "A fault is a component deviating from its spec, such as the crashed server. A failure is the system as a whole not providing its service to users. Fault tolerance kept the first from becoming the second, using the load balancer and spare capacity. Option D is tempting, but it mixes up the component level and the system level. A stopped component is a fault. It only becomes a failure if users lose service.",
         },
       ],
     },
@@ -399,26 +408,27 @@ DDIA.registerDeepDive("ch1", {
       kicker: "Reliability",
       concepts: ["hardware-software-human-faults", "mttf", "correlated-faults", "cascading-failure", "rolling-upgrade"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>A dead disk usually affects one machine, but a bug or bad setting can stop every copy at once. Spare machines help when one dies, while testing, rolling out changes in steps and undoing bad changes quickly help when many could fail together.</p>` },
         {
           type: "problem",
-          html: `<p>For decades, teams bought reliability: RAID, dual power supplies, a diesel generator in the basement. That works against hardware faults that are rare and unrelated. Then fleets grew until "rare per disk" became "daily per cluster", and cloud VMs started vanishing without warning.</p>
-<p>Worse, many outages aren't hardware at all. When every replica runs the same buggy kernel, or someone pushes the same bad config to every server, a fourth identical replica doesn't help in the slightest. Each class of fault needs its own defense.</p>`,
+          html: `<p>For decades, teams bought reliability: RAID, dual power supplies, a diesel generator in the basement. That works against hardware faults that are rare and unrelated. Then fleets grew until "rare per disk" became "daily per cluster". Cloud VMs also started vanishing without warning.</p>
+<p>Worse, many outages aren't hardware at all. Every replica might run the same buggy kernel, or receive the same bad config. Then a fourth identical replica doesn't help in the slightest. Each class of fault needs its own defense.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Redundancy defeats <strong>independent</strong> hardware faults. <strong>Correlated</strong> software bugs and human changes need something else: isolation, restarts, testing, staged rollouts, fast rollback and monitoring.</p>`,
+          html: `<p>Redundancy defeats <strong>independent</strong> hardware faults. When software bugs or human changes cause <strong>correlated</strong> faults, several copies can break together. Those faults need different defenses: isolation, restarts, testing, staged rollouts, fast rollback and monitoring.</p>`,
         },
         {
           type: "text",
           html: `<h3>Hardware faults: rare per part, routine per fleet</h3>
-<p>Disks crash, RAM goes bad, the power grid blacks out, someone unplugs the wrong network cable. Each event is rare for one component, but a data center has a great many components. Hard disks have a <strong>mean time to failure (MTTF)</strong> of roughly 10 to 50 years, which sounds reassuring until you multiply:</p>
+<p>Disks crash, RAM goes bad and the power grid blacks out. Someone might unplug the wrong network cable. Each event is rare for one component, but a data center has a great many components. Hard disks have a <strong>mean time to failure (MTTF)</strong> of roughly 10 to 50 years. That sounds reassuring until you multiply:</p>
 <span class="formula">expected failures per day ≈ N / (MTTF in years × 365)</span>
-<p>With 10,000 disks and an MTTF of 30 years, that's 10,000 / 10,950 ≈ 0.9 failures a day (about 2.7 at 10 years, 0.55 at 50). In a cluster that size a dead disk is a daily event, not an emergency: per-component reliability is the wrong lens at fleet scale.</p>`,
+<p>Take 10,000 disks with an MTTF of 30 years. That's 10,000 / 10,950 ≈ 0.9 failures a day. At 10 years, it is about 2.7; at 50 years, 0.55. In a cluster this size, a dead disk is a daily event, not an emergency. Reliability per component is the wrong way to look at a whole fleet.</p>`,
         },
         {
           type: "diagram",
           title: "One disk versus ten thousand",
-          caption: "An illustrative year for a 10,000-disk cluster, randomly generated at 0.91 failures per day: 329 dead disks, and only about 4 days in 10 without one. Nobody should be paged for a single dead disk; the system has to absorb it.",
+          caption: "This is an illustrative year for a 10,000-disk cluster, randomly generated at 0.91 failures per day. It has 329 dead disks and only about 4 days in 10 without one. Nobody should be paged for a single dead disk. The system has to absorb it.",
           svg: `<svg viewBox="0 0 400 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="One disk fails about once in 30 years, but a 10,000-disk cluster sees a failure on most days of the year">
 <path d="M20 18 v24 a12 4 0 0 0 24 0 v-24" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2); stroke-width: 1.5"/>
 <ellipse cx="32" cy="18" rx="12" ry="4" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2); stroke-width: 1.5"/>
@@ -439,35 +449,35 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>The first response was <strong>hardware redundancy</strong>: RAID, dual power supplies, hot-swappable CPUs, batteries and diesel generators. While losing a whole machine was rare, that was enough; restoring a backup onto a new machine was fast enough for most applications, and only those needing very high availability kept copies on several machines.</p>
-<p>Two things changed. Data volumes and computing demands grew, so more applications run on many machines, and hardware faults grow in proportion. And cloud platforms such as AWS routinely lose virtual machine instances without warning, because they favor flexibility and elasticity over single-machine reliability. So systems increasingly tolerate the loss of whole machines in software, instead of or on top of hardware redundancy.</p>
-<p>The bonus: a system that survives losing a machine can be patched one node at a time, a <strong>rolling upgrade</strong>, with no downtime. A single-server system must schedule an outage. (Rolling upgrades need old and new versions to read each other's data; see Chapter 4.)</p>
-<p>Crucially, hardware faults are mostly <strong>independent</strong>: one disk dying doesn't make its neighbor die. Weak correlations exist (a shared rack's heat and power, a bad manufacturing batch, common firmware), but faults mostly arrive one at a time. That independence is why redundancy works.</p>
+          html: `<p>The first response was <strong>hardware redundancy</strong>: RAID, dual power supplies, hot-swappable CPUs, batteries and diesel generators. That was enough while losing a whole machine was rare. Restoring a backup onto a new machine was fast enough for most applications. Only applications needing very high availability kept copies on several machines.</p>
+<p>Two things changed. Data volumes and computing demands grew, so more applications run on many machines. Hardware faults grew in proportion. Cloud platforms such as AWS also routinely lose virtual machine instances without warning. They favor flexibility and elasticity over single-machine reliability. So systems increasingly tolerate the loss of whole machines in software. This can replace hardware redundancy or add to it.</p>
+<p>There is a bonus. If a system survives losing a machine, it can be patched one node at a time with no downtime. This is a <strong>rolling upgrade</strong>. A single-server system must schedule an outage. Rolling upgrades need old and new versions to read each other's data; see Chapter 4.</p>
+<p>Hardware faults are mostly <strong>independent</strong>: one disk dying doesn't make its neighbor die. There are weak correlations, such as a shared rack's heat and power. A bad manufacturing batch or common firmware can link failures too. Still, faults mostly arrive one at a time. That independence is why redundancy works.</p>
 <h3>Software faults: one bug, every replica</h3>
-<p>Software errors are <strong>systematic</strong>: the same code runs on every node, so a bug that hits one node tends to hit them all at once. Being correlated, they cause far more system failures than hardware faults. Typical examples:</p>
+<p>Software errors are <strong>systematic</strong>: the same code runs on every node. A bug that hits one node tends to hit them all at once. Because these faults are correlated, they cause far more system failures than hardware faults. Typical examples:</p>
 <ul>
-<li>a bug that brings down every server instance when one particular input or event arrives. On June 30, 2012, a leap second triggered a Linux kernel bug that sent many Java and MySQL processes into a CPU-burning livelock at the same moment;</li>
-<li>a runaway process that exhausts a shared resource: CPU, memory, disk space or network bandwidth;</li>
-<li>a dependency that slows down, stops responding or returns corrupted responses;</li>
+<li>a bug that brings down every server instance when one particular input or event arrives. On June 30, 2012, a leap second triggered a Linux kernel bug. Many Java and MySQL processes entered a CPU-burning livelock at the same moment.</li>
+<li>a runaway process that exhausts a shared resource: CPU, memory, disk space or network bandwidth.</li>
+<li>a dependency that slows down, stops responding or returns corrupted responses.</li>
 <li><strong>cascading failures</strong>, where a small fault in one component triggers a fault in another, which triggers more.</li>
 </ul>
-<p>Such bugs can sleep for years until unusual circumstances wake them: the code assumed something about its environment ("a minute has 60 seconds") that was true until it wasn't.</p>
-<p>A cascade typically unfolds like this. A dependency slows down, so each request holds a thread and a connection longer. The shared pool fills and unrelated requests queue behind the slow ones. Callers time out and retry, multiplying load on the struggling tier. Health checks fail and capacity is pulled out, so the survivors take the shifted load until they fall over too. Standard defenses: timeouts on every remote call, bounded retries with exponential backoff and jitter, circuit breakers with a fallback, separate pools per dependency (bulkheads), and load shedding. Chapter 8 goes deeper.</p>
-<p>There's no quick fix, but many small things help: thinking hard about assumptions and interactions, thorough testing, process isolation, letting processes crash and restart, and monitoring behavior in production. Add <strong>self-checks</strong> wherever the system promises something: a message queue can verify that messages out equal messages in, and alert on any mismatch.</p>`,
+<p>Such bugs can sleep for years until unusual circumstances wake them. The code assumed something about its environment that was true until it wasn't, such as "a minute has 60 seconds".</p>
+<p>A cascade typically unfolds like this. A dependency slows down, so each request holds a thread and a connection longer. The shared pool fills, and unrelated requests queue behind the slow ones. Callers time out and retry, which multiplies load on the struggling tier. When health checks fail, the system removes capacity. The remaining servers take on the extra load until they fail too. Standard defenses start with timeouts on every remote call and bounded retries with exponential backoff and jitter. Add circuit breakers with a fallback, separate pools per dependency (bulkheads), and load shedding. Chapter 8 goes deeper.</p>
+<p>There's no quick fix, but many small things help. Think hard about assumptions and interactions. Test thoroughly, isolate processes, and let processes crash and restart. Monitor behavior in production. Add <strong>self-checks</strong> wherever the system promises something. A message queue can verify that messages out equal messages in, then alert on any mismatch.</p>`,
         },
         {
           type: "text",
           html: `<h3>Human errors: a leading cause of outages</h3>
-<p>People design, build and operate these systems, and even careful people make mistakes. A study of three large internet services (Oppenheimer and colleagues, 2003) found configuration errors by operators were the leading cause of outages, while hardware faults (servers or network) played a role in only 10–25% of them. The book's defenses:</p>
+<p>People design, build and operate these systems, and even careful people make mistakes. In 2003, Oppenheimer and colleagues studied three large internet services. They found that operators' configuration errors were the leading cause of outages. Hardware faults in servers or networks played a role in only 10–25% of them. The book's defenses:</p>
 <ul>
-<li><strong>Minimize opportunities for error</strong> with well-designed abstractions, APIs and admin interfaces that make the right thing easy, but not so restrictive that people work around them.</li>
-<li><strong>Decouple where mistakes are made from where they cause failures:</strong> full-featured sandboxes with real data, where people can experiment safely.</li>
-<li><strong>Test thoroughly at every level</strong>, from unit tests to whole-system integration and manual tests; automate the rare corner cases.</li>
-<li><strong>Make recovery quick and easy:</strong> fast config rollback, gradual rollout of new code so a bug hits few users, and tools to recompute data if an old computation was wrong.</li>
-<li><strong>Monitor in detail</strong>: performance metrics and error rates (telemetry) that warn early and let you check assumptions.</li>
+<li><strong>Minimize opportunities for error.</strong> Use well-designed abstractions, APIs and admin interfaces that make the right thing easy. Don't make them so restrictive that people work around them.</li>
+<li><strong>Decouple where mistakes are made from where they cause failures.</strong> Provide full-featured sandboxes with real data, where people can experiment safely.</li>
+<li><strong>Test thoroughly at every level.</strong> Cover unit tests, whole-system integration and manual tests. Automate the rare corner cases.</li>
+<li><strong>Make recovery quick and easy.</strong> Support fast config rollback and gradual code rollouts, so a bug hits few users. Provide tools to recompute data if an old computation was wrong.</li>
+<li><strong>Monitor in detail.</strong> Use performance metrics and error rates, called telemetry, to warn early and check assumptions.</li>
 <li><strong>Practice good management and training.</strong></li>
 </ul>
-<p>Beyond the book: modern incident culture treats "human error" as a symptom of system design, hence blameless postmortems. And many of the best-known recent outages share one shape: a change pushed too widely, too fast.</p>`,
+<p>Beyond the book, modern incident culture treats "human error" as a symptom of system design. That is why teams use blameless postmortems. Many of the best-known recent outages share one shape: a change pushed too widely, too fast.</p>`,
         },
         {
           type: "diagram",
@@ -526,21 +536,21 @@ DDIA.registerDeepDive("ch1", {
         },
         {
           type: "text",
-          html: `<p>The fault lab below puts all three classes on one small service: eight identical app servers behind a load balancer, with load that needs five of them. Inject a fault, toggle defenses, and watch a 60-minute strip mark each minute healthy, degraded or down. Its timings are illustrative model parameters, not measurements.</p>`,
+          html: `<p>The fault lab below puts all three classes on one small service. Eight identical app servers sit behind a load balancer, and the load needs five of them. Inject a fault, toggle defenses, and watch the 60-minute strip. It marks each minute healthy, degraded or down. The timings are illustrative model parameters, not measurements.</p>`,
         },
         {
           type: "viz",
           id: "ch1/fault-lab",
           title: "Fault lab: when faults become failures",
-          caption: "Try Kill a server a few times, then Leap-second bug with the watchdog off and on, then Push bad config with All at once versus Canary plus auto-rollback. Notice that lowering the load (more spare servers) absorbs dead machines but does nothing against the bad config, and nothing against the leap-second bug either until a reboot brings servers back.",
+          caption: "Try Kill a server a few times. Then try Leap-second bug with the watchdog off and on. Next, try Push bad config with All at once versus Canary plus auto-rollback. Notice that lowering the load gives you more spare servers. That absorbs dead machines, but does nothing against the bad config. Spare servers also do nothing against the leap-second bug until a reboot brings them back.",
         },
         {
           type: "text",
           html: `<p>What the lab shows:</p>
 <ul>
-<li><strong>Dead server.</strong> Requests sent to it fail only during the two minutes before the health check removes it; after that, as long as the survivors have headroom, users notice nothing. Kill too many and even healthy servers fail requests from overload.</li>
-<li><strong>Leap-second bug.</strong> Spare capacity is useless when every server hangs at once. What shortens the outage is rebooting stuck servers promptly (the watchdog) instead of waiting about 15 minutes for an operator.</li>
-<li><strong>Bad config.</strong> The sneakiest: the servers stay up and pass liveness checks while failing every request. A canary on its own only slows the damage, because nothing is watching it and the rollout carries on; a canary plus automatic rollback limits it to one server for about three minutes.</li>
+<li><strong>Dead server.</strong> Requests sent to it fail only during the two minutes before the health check removes it. After that, users notice nothing as long as the survivors have headroom. Kill too many and even healthy servers fail requests from overload.</li>
+<li><strong>Leap-second bug.</strong> Spare capacity is useless when every server hangs at once. The watchdog shortens the outage by rebooting stuck servers promptly. Without it, you wait about 15 minutes for an operator.</li>
+<li><strong>Bad config.</strong> This is the sneakiest one. Servers stay up and pass liveness checks while failing every request. A canary on its own only slows the damage because nothing is watching it, so the rollout carries on. A canary plus automatic rollback limits it to one server for about three minutes.</li>
 </ul>`,
         },
         {
@@ -561,41 +571,41 @@ DDIA.registerDeepDive("ch1", {
               title: "A new cluster's first year",
               year: "2009",
               tag: "hardware",
-              html: `<p>Jeff Dean's widely cited list from his LADIS 2009 talk: in a typical first year, a new cluster sees roughly 1,000 individual machine failures, thousands of hard-drive failures, about one power-distribution-unit failure (500–1,000 machines suddenly disappear) and about 20 rack failures. At that scale, hardware faults are routine.</p>`,
+              html: `<p>Jeff Dean gave a widely cited list in his LADIS 2009 talk. In a typical first year, a new cluster sees roughly 1,000 individual machine failures and thousands of hard-drive failures. It also sees about one power-distribution-unit failure, which makes 500–1,000 machines suddenly disappear, and about 20 rack failures. At that scale, hardware faults are routine.</p>`,
             },
             {
               org: "The 2012 leap second",
               title: "One kernel bug, every machine",
               year: "June 30, 2012",
               tag: "software",
-              html: `<p>When the leap second was inserted, a Linux kernel bug made many systems, notably Java and MySQL processes, spin at high CPU or hang at the same moment; Reddit and Mozilla were among those reporting problems. Restarting the application often didn't help, but rebooting or resetting the system clock did. A textbook correlated fault: every replica ran the same kernel.</p>`,
+              html: `<p>When the leap second was inserted, a Linux kernel bug struck many systems at the same moment. Java and MySQL processes were particularly affected, spinning at high CPU or hanging. Reddit and Mozilla were among those reporting problems. Restarting the application often didn't help, but rebooting or resetting the system clock did. This was a textbook correlated fault: every replica ran the same kernel.</p>`,
             },
             {
               org: "Amazon S3",
               title: "A mistyped playbook command",
               year: "Feb 28, 2017",
               tag: "human",
-              html: `<p>While debugging, an authorized engineer ran a command from an established playbook with an incorrect input, removing far more us-east-1 S3 servers than intended, including servers for the index and placement subsystems, which then needed a full restart. The disruption lasted about four hours.</p>`,
+              html: `<p>While debugging, an authorized engineer ran a command from an established playbook with an incorrect input. It removed far more us-east-1 S3 servers than intended. These included servers for the index and placement subsystems, which then needed a full restart. The disruption lasted about four hours.</p>`,
             },
             {
               org: "CrowdStrike",
               title: "A content update pushed everywhere",
               year: "July 19, 2024",
               tag: "human / config",
-              html: `<p>A faulty content update (Channel File 291) for the Falcon sensor went out at once, not in stages, to every online Windows host running a recent sensor version. It crashed about 8.5 million Windows devices by Microsoft's estimate, grounding flights and disrupting hospitals and banks. CrowdStrike afterwards committed to staged deployment of such updates.</p>`,
+              html: `<p>A faulty Falcon sensor update, Channel File 291, went to every online Windows host running a recent sensor version at once. Microsoft estimated that it crashed about 8.5 million Windows devices. The outage grounded flights and disrupted hospitals and banks. CrowdStrike then committed to rolling out these updates in stages.</p>`,
             },
           ],
         },
         {
           type: "callout",
           tone: "modern",
-          html: `<p><strong>Hardware faults aren't always fail-stop.</strong> In 2021, Google ("Cores that Don't Count") and Meta ("Silent Data Corruptions at Scale") reported CPUs that occasionally compute wrong results without crashing. Redundancy can't catch a machine that confidently returns a wrong answer; end-to-end checksums and verification can.</p>
-<p><strong>Config is code.</strong> On July 2, 2019, Cloudflare deployed a new WAF managed rule globally in one step; its regular expression backtracked catastrophically, exhausted CPU on the machines serving HTTP and HTTPS traffic, and caused about 27 minutes of errors worldwide. Cloudflare then introduced staged rollouts for such rules. CrowdStrike's 2024 outage had the same shape at far larger scale: a "content" change that skipped the staging code changes got.</p>`,
+          html: `<p><strong>Hardware faults aren't always fail-stop.</strong> In 2021, Google and Meta reported CPUs that occasionally compute wrong results without crashing. Google's paper is "Cores that Don't Count"; Meta's is "Silent Data Corruptions at Scale". Redundancy can't catch a machine that confidently returns a wrong answer. End-to-end checksums and verification can.</p>
+<p><strong>Config is code.</strong> On July 2, 2019, Cloudflare deployed a new WAF managed rule globally in one step. Its regular expression backtracked catastrophically and exhausted CPU on the machines serving HTTP and HTTPS traffic. This caused about 27 minutes of errors worldwide. Cloudflare then introduced staged rollouts for such rules. CrowdStrike's 2024 outage had the same shape at a much larger scale. A "content" change skipped the staging that code changes received.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A common probe: "Your service runs on three replicas. Is it highly available?" A strong answer separates fault classes. Three replicas handle independent hardware faults, if the survivors have headroom; they do nothing against a bad deploy or a poison input that crashes every replica. For those: canaries gated on error rates, automatic rollback, input validation, and timeouts, backoff and circuit breakers against cascades. Bonus: at 10,000 disks failures are daily, so replacement must be automated.</p>`,
+          html: `<p>A common probe is "Your service runs on three replicas. Is it highly available?" Interviewers are testing whether you can separate fault classes. A good answer goes like this. Three replicas handle independent hardware faults, if the survivors have headroom. They do nothing against a bad deploy or a poison input that crashes every replica. Defend against those with canaries gated on error rates, automatic rollback and input validation. Use timeouts, backoff and circuit breakers against cascades. For a bonus point, add that disk failures are daily at 10,000 disks. Replacement must be automated.</p>`,
         },
         {
           type: "quiz",
@@ -607,7 +617,7 @@ DDIA.registerDeepDive("ch1", {
             "Someone unplugging one server's network cable",
           ],
           answer: 2,
-          explain: "Redundancy works when faults are independent: one disk, one rack, one cable. A bug in code that every replica runs is a correlated fault: all three copies hit it at the same moment, as many Linux systems did on June 30, 2012. Option B can look tempting because a power failure sounds big, but your replicas sit on separate racks and feeds, so it removes only one of them. The defenses against correlated bugs are testing, isolation, restarts, staged rollouts and monitoring, not more identical copies.",
+          explain: "Redundancy works when faults are independent: one disk, one rack or one cable. A bug in code that every replica runs is correlated. All three copies hit it at the same moment, as many Linux systems did on June 30, 2012. Option B is tempting because a power failure sounds big. But your replicas sit on separate racks and feeds, so it removes only one. Defend against correlated bugs with testing, isolation, restarts, staged rollouts and monitoring, not more identical copies.",
         },
       ],
     },
@@ -618,27 +628,28 @@ DDIA.registerDeepDive("ch1", {
       kicker: "Scalability",
       concepts: ["scalability", "load-parameters", "twitter-home-timeline", "fan-out"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>One post from a celebrity can take far more work to deliver than thousands of posts from people with few followers. To plan for growth, find what drives the work and look at how large it can get, not just the average.</p>` },
         {
           type: "problem",
-          html: `<p>"Is your system scalable?" has no answer as asked. Scalable along which dimension, from what to what? Teams that optimize the obvious number, raw requests per second, get blindsided by the number that actually drives their costs.</p>
-<p>Twitter in 2012 is the classic case. It received only about 4.6k new tweets per second on average, an easy write rate. Yet it struggled, because every tweet has to appear in the home timeline of every follower, and timeline reads outnumbered tweets by roughly 65 to 1. Until you name the parameter that drives the work, here <em>fan-out</em>, you can't reason about growth at all.</p>`,
+          html: `<p>"Is your system scalable?" has no answer as asked. Scalable along which dimension, from what to what? Teams often optimize the obvious number: raw requests per second. Then the number that actually drives their costs catches them by surprise.</p>
+<p>Twitter in 2012 is the classic case. It received only about 4.6k new tweets per second on average, an easy write rate. It still struggled: every tweet had to appear in every follower's home timeline, and timeline reads outnumbered tweets by roughly 65 to 1. Here, <em>fan-out</em> is the parameter that drives the work. Until you name it, you can't reason about growth at all.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Scalability means having a plan for growth along a <strong>named load parameter</strong>, and the right parameter is the one that dominates the work. For Twitter it was the distribution of followers per user, which drives fan-out, not the tweet rate.</p>`,
+          html: `<p>Scalability means having a plan for growth along a <strong>named load parameter</strong>. Choose the parameter that dominates the work. For Twitter, that was the distribution of followers per user, which drives fan-out. It was not the tweet rate.</p>`,
         },
         {
           type: "text",
-          html: `<p>A system that works today may not work next year, usually because of growth: from 10,000 concurrent users to 100,000, from 1 million to 10 million, or far more data. <strong>Scalability</strong> is a system's ability to cope with increased load. But it isn't a label: "X is scalable" and "Y doesn't scale" mean nothing on their own. The useful questions are <em>"if the system grows in this particular way, what are our options?"</em> and <em>"how can we add computing resources to handle the extra load?"</em></p>
-<p>To ask them, first describe today's load with a few numbers, called <strong>load parameters</strong>. Which numbers depends on the architecture: requests per second to a web server, the read/write ratio of a database, simultaneously active users in a chat room, a cache's hit rate. Sometimes the average matters; sometimes a few extreme cases dominate the bottleneck.</p>
+          html: `<p>A system that works today may not work next year, usually because of growth. Concurrent users might rise from 10,000 to 100,000, or from 1 million to 10 million. The system might also hold far more data. <strong>Scalability</strong> is a system's ability to cope with increased load. But it isn't a label. By themselves, "X is scalable" and "Y doesn't scale" mean nothing. Ask instead: <em>"if the system grows in this particular way, what are our options?"</em> And <em>"how can we add computing resources to handle the extra load?"</em></p>
+<p>To ask these questions, first describe today's load with a few numbers. These are <strong>load parameters</strong>, and the right ones depend on the architecture. You might measure requests per second to a web server or a database's read/write ratio. A chat room might count simultaneously active users, while a cache uses its hit rate. Sometimes the average matters. Sometimes a few extreme cases dominate the bottleneck.</p>
 <h3>Twitter's two operations (2012)</h3>
 <p>The book's example uses figures from Raffi Krikorian's November 2012 talk "Timelines at Scale". They describe Twitter then, not now. Two operations dominated:</p>
 <ul>
 <li><strong>Post tweet:</strong> about 4.6k requests/s on average, over 12k/s at peak.</li>
 <li><strong>Home timeline</strong> (view tweets from the people you follow): about 300k requests/s.</li>
 </ul>
-<p>Twelve thousand writes per second is not hard. The difficulty is <strong>fan-out</strong>: each user follows many people and is followed by many people. There are two broad ways to get each tweet to the right readers.</p>
-<p><strong>Approach 1, fan-out on read (pull).</strong> Posting inserts the tweet into a global collection. Opening a home timeline looks up everyone the user follows, fetches their tweets and merges them by time. In a relational database that is one query:</p>`,
+<p>Twelve thousand writes per second is not hard. The difficulty is <strong>fan-out</strong>. One tweet can create many more writes or lookups because each user follows many people and has many followers. There are two broad ways to get each tweet to the right readers.</p>
+<p><strong>Approach 1, fan-out on read (pull).</strong> Posting inserts the tweet into a global collection. When someone opens a home timeline, the system looks up everyone they follow. It fetches those people's tweets and merges them by time. In a relational database, that is one query:</p>`,
         },
         {
           type: "code",
@@ -706,24 +717,24 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Why Twitter switched, and what it cost</h3>
-<p>Twitter's first version used approach 1, but its systems struggled to keep up with home-timeline queries, so it switched to approach 2. The ratio explains why: timeline reads (300k/s) outnumber tweets (4.6k/s) about 65 to 1, nearly two orders of magnitude, so it pays to do the work once at write time rather than at every read.</p>
-<p>The bill arrives at write time. A tweet reaches about 75 followers on average, so 4.6k tweets/s become 4.6k × 75 ≈ <strong>345k writes/s</strong> into timeline caches. And the average hides huge variation: some accounts had over 30 million followers, so one of their tweets meant over 30 million writes, against a goal of delivering tweets within five seconds.</p>
-<p>That fan-out runs <strong>asynchronously</strong>: the author's request returns once the tweet is stored, and background workers fill follower timelines. The five-second goal is a freshness target for that work, not the latency of posting. So a 30-million-follower tweet is a backlog problem, delaying everyone else's deliveries, rather than one slow request.</p>
-<p>The visualization below plays both strategies plus the hybrid Twitter was moving to: a tiny animated network on top, and Twitter's 2012 numbers on a log scale below. Its fan-out capacity (1M timeline writes/s) and the accounts each reader follows are assumptions, labelled on screen.</p>`,
+<p>Twitter's first version used approach 1, but its systems struggled with home-timeline queries. So it switched to approach 2. The ratio explains why. Timeline reads (300k/s) outnumbered tweets (4.6k/s) by about 65 to 1. That is nearly two orders of magnitude. Doing the work once at write time beats repeating it at every read.</p>
+<p>The bill arrives at write time. A tweet reaches about 75 followers on average. So 4.6k tweets/s become 4.6k × 75 ≈ <strong>345k writes/s</strong> into timeline caches. The average also hides huge variation. Some accounts had over 30 million followers. One of their tweets meant over 30 million writes, against a goal of delivering tweets within five seconds.</p>
+<p>That fan-out runs <strong>asynchronously</strong>. The author's request returns once the tweet is stored, and background workers fill follower timelines. The five-second goal is a freshness target for that work, not the latency of posting. So a 30-million-follower tweet creates a backlog, not one slow request. That backlog delays everyone else's deliveries.</p>
+<p>The visualization below plays both strategies plus the hybrid Twitter was moving to. A tiny animated network sits on top, with Twitter's 2012 numbers on a log scale below. The screen labels both assumptions: the fan-out capacity of 1M timeline writes/s and the accounts each reader follows.</p>`,
         },
         {
           type: "viz",
           id: "ch1/twitter-fanout",
           title: "Twitter timelines: fan-out on read vs write",
-          caption: "Try Bob opens timeline under Pull, then Alice tweets and Celebrity tweets under Push, then the same buttons under Hybrid; drag the sliders to change the load. Notice the celebrity's delivery bar blowing past the 5-second goal under Push, while Hybrid turns that flood into one write plus a few lookups at read time.",
+          caption: "Try Bob opens timeline under Pull. Then try Alice tweets and Celebrity tweets under Push, then the same buttons under Hybrid. Drag the sliders to change the load. Notice the celebrity's delivery bar blowing past the 5-second goal under Push. Hybrid turns that flood into one write plus a few lookups at read time.",
         },
         {
           type: "text",
           html: `<h3>The load parameter is the follower distribution</h3>
-<p>The calculator makes the point: the cost of fan-out on write is set not by tweets per second but by how many followers each tweet reaches. The key load parameter is the <strong>distribution of followers per user</strong>, ideally weighted by how often each user tweets. Your application's key parameter will differ, but the method transfers: find the number that dominates the work, and study its skew, not just its average.</p>
-<p>That is where Twitter went next. In 2012 it was moving to a <strong>hybrid</strong>: most users' tweets are still fanned out on write, but a small number of accounts with very large followings are exempt; their tweets are fetched at read time and merged in, as in approach 1. Push for the many, pull for the few. Chapter 12 revisits the timeline as derived data, a kind of materialized view.</p>
-<p>More generally, <strong>fan-out</strong> is the number of requests to other services, or writes to other places, needed to serve one incoming request: a search query sent to 100 index shards, a page calling 30 microservices. The celebrity problem returns in Chapter 6 as hot keys in a partitioned database.</p>
-<p>Practical details (beyond the book): timeline caches typically hold tweet IDs, with tweets fetched ("hydrated") at read time; following someone means backfilling their recent tweets, and unfollows and deletions must propagate too; and timelines of users who haven't logged in for a while needn't be maintained at all, since they can be rebuilt when the user returns.</p>`,
+<p>The calculator makes the point. Fan-out on write costs depend on how many followers each tweet reaches, not on tweets per second. The key load parameter is the <strong>distribution of followers per user</strong>. Ideally, weight it by how often each user tweets. Your application will have a different key parameter, but the method transfers. Find the number that dominates the work and study its skew, not just its average.</p>
+<p>That is where Twitter went next. In 2012 it was moving to a <strong>hybrid</strong>. Most users' tweets were still fanned out on write. But a small number of accounts with very large followings were exempt. Their tweets were fetched at read time and merged in, as in approach 1. Push for the many, pull for the few. Chapter 12 revisits the timeline as derived data, a kind of materialized view.</p>
+<p>More generally, <strong>fan-out</strong> is the number of other calls or writes needed to serve one incoming request. A search query might go to 100 index shards. A page might call 30 microservices. The celebrity problem returns in Chapter 6 as hot keys in a partitioned database.</p>
+<p>Some practical details go beyond the book. Timeline caches typically hold tweet IDs, and the tweets are fetched or "hydrated" at read time. Following someone means backfilling their recent tweets. Unfollows and deletions must propagate too. Timelines of users who haven't logged in for a while needn't be maintained at all. They can be rebuilt when the user returns.</p>`,
         },
         {
           type: "realworld",
@@ -733,27 +744,27 @@ DDIA.registerDeepDive("ch1", {
               title: "The book's numbers",
               year: "Nov 2012",
               tag: "fan-out",
-              html: `<p>From Raffi Krikorian's QCon talk "Timelines at Scale", as cited in the book: 4.6k tweets/s on average, over 12k/s at peak, 300k home-timeline reads/s, about 75 followers per tweet on average (345k timeline-cache writes/s), accounts with over 30M followers, and a goal of delivering tweets within 5 seconds.</p>`,
+              html: `<p>Raffi Krikorian's QCon talk "Timelines at Scale", as cited in the book, gave these figures. Twitter saw 4.6k tweets/s on average, over 12k/s at peak, and 300k home-timeline reads/s. A tweet reached about 75 followers on average, which worked out to 345k timeline-cache writes/s. Some accounts had over 30M followers. The goal was delivering tweets within 5 seconds.</p>`,
             },
             {
               org: "Twitter",
               title: "What a timeline cache held",
               year: "2012",
               tag: "Redis",
-              html: `<p>The same talk described home timelines kept in Redis clusters as lists of tweet IDs (reportedly capped at about 800 entries each), with tweet bodies hydrated from separate stores at read time and each timeline replicated on several Redis machines. A 2012 design, not a current figure.</p>`,
+              html: `<p>The same talk described home timelines kept in Redis clusters as lists of tweet IDs. Each list was reportedly capped at about 800 entries. Tweet bodies were hydrated from separate stores at read time. Each timeline was replicated on several Redis machines. This was a 2012 design, not a current figure.</p>`,
             },
             {
               org: "Mastodon",
               title: "Push, but not for everyone",
               tag: "open source",
-              html: `<p>Mastodon fans posts out on write into per-user home feeds stored in Redis, using Sidekiq background jobs, and stops maintaining feeds for users who have been inactive for a while; their feed is regenerated when they come back. Skipping inactive users is a load-parameter optimization.</p>`,
+              html: `<p>Mastodon fans posts out on write into per-user home feeds stored in Redis. Sidekiq background jobs do the work. Mastodon stops maintaining feeds for users who have been inactive for a while. Their feed is regenerated when they come back. Skipping inactive users is a load-parameter optimization.</p>`,
             },
             {
               org: "X (Twitter)",
               title: "Ranked feeds do read-time work",
               year: "2023",
               tag: "ranking",
-              html: `<p>Twitter's March 2023 post on its open-sourced recommendation algorithm said the "For You" pipeline runs about 5 billion times a day, picks roughly 1,500 candidate tweets per request and ranks them, finishing in under 1.5 seconds on average: heavy read-time work on top of precomputed data.</p>`,
+              html: `<p>Twitter described its open-sourced recommendation algorithm in a March 2023 post. It said the "For You" pipeline runs about 5 billion times a day. Each request picks roughly 1,500 candidate tweets and ranks them. It finishes in under 1.5 seconds on average. That is heavy read-time work on top of precomputed data.</p>`,
             },
           ],
         },
@@ -781,12 +792,12 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Ranked feeds changed the picture again. The "For You" pipeline Twitter described in 2023 retrieves around 1,500 candidates and ranks them with machine-learning models for every request, so a large share of the work happens at read time once more. Modern feeds are hybrid pipelines: precompute candidates where that's cheap, rank at read time where it matters. The underlying question hasn't changed: given your read/write ratio and your skew, where should the work go?</p>`,
+          html: `<p>Ranked feeds changed the picture again. The "For You" pipeline Twitter described in 2023 retrieves around 1,500 candidates per request. It ranks them with machine-learning models. Once more, a large share of the work happens at read time. Modern feeds are hybrid pipelines: precompute candidates where that's cheap, and rank at read time where it matters. The underlying question hasn't changed. Given your read/write ratio and your skew, where should the work go?</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design a news feed" is one of the most common system-design questions, and this section is its skeleton. Interviewers want you to <em>quantify</em> before choosing: reads versus posts per second, average and maximum followers, the freshness target. A strong answer picks push for ordinary accounts because reads dominate, raises the celebrity problem unprompted, proposes the hybrid, then handles details: storing IDs not full posts, capping timeline length, skipping inactive users, backfilling on follow, and fanning out asynchronously through a queue so posting stays fast.</p>`,
+          html: `<p>"Design a news feed" is one of the most common system-design questions, and this section is its skeleton. Interviewers want you to <em>quantify</em> before choosing. A good answer starts with reads versus posts per second, average and maximum followers, and the freshness target. Pick push for ordinary accounts because reads dominate. Raise the celebrity problem unprompted, then propose the hybrid. Next, cover the practical details. Store IDs instead of full posts and cap timeline length. Skip inactive users and backfill on follow. Fan out asynchronously through a queue, so posting stays fast.</p>`,
         },
         {
           type: "quiz",
@@ -798,7 +809,7 @@ DDIA.registerDeepDive("ch1", {
             "Timeline reads were cached, so only writes mattered",
           ],
           answer: 1,
-          explain: "Under fan-out on write, one tweet costs one write per follower: about 75 on average, but over 30M for the biggest accounts. The distribution of followers per user (weighted by how often they tweet) is the load parameter that sets the cost, and a tweets-per-second figure hides that skew. Option D sounds plausible because timelines were indeed cached, but the cache is exactly what makes each write expensive: filling it is the fan-out work.",
+          explain: "Under fan-out on write, one tweet costs one write per follower. That is about 75 on average, but over 30M for the biggest accounts. The distribution of followers per user, weighted by how often they tweet, sets the cost. Tweets per second hides that skew. Option D sounds plausible because timelines were indeed cached. But filling that cache is the fan-out work, which makes each write expensive.",
         },
       ],
     },
@@ -809,19 +820,20 @@ DDIA.registerDeepDive("ch1", {
       kicker: "Performance",
       concepts: ["response-time-vs-latency", "percentiles", "throughput", "slo-sla", "percentile-aggregation"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>An average can look fine even when a few people wait seconds for a page. Look at how long a typical request takes and how long the slow ones take, using the timings from all your servers.</p>` },
         {
           type: "problem",
-          html: `<p>Once you can describe your load, you need to say how well you handle it. "Average response time: 120 ms" sounds precise but hides what users experience: the same request takes 40 ms one time and 2 seconds the next, thanks to garbage-collection pauses, retransmitted packets and queueing.</p>
-<p>An average blends a few disastrous requests with many fast ones. It jumps when one request times out, and it can stay flat while 1% of users time out. You need a description of the whole distribution, and a way to combine it across servers and time windows without lying.</p>`,
+          html: `<p>Once you can describe your load, you need to say how well you handle it. "Average response time: 120 ms" sounds precise but hides what users experience. The same request takes 40 ms one time and 2 seconds the next. Garbage-collection pauses, retransmitted packets and queueing cause that variation.</p>
+<p>An average blends a few disastrous requests with many fast ones. It jumps when one request times out. It can also stay flat while 1% of users time out. You need a description of the whole distribution. You also need a way to combine it across servers and time windows without lying.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Treat response time as a <strong>distribution</strong>: the median for the typical experience, high percentiles for the tail, and aggregate by merging histograms, never by averaging percentiles.</p>`,
+          html: `<p>Treat response time as a <strong>distribution</strong>. Use the median for the typical experience and high percentiles for the tail. To aggregate, merge histograms; never average percentiles.</p>`,
         },
         {
           type: "text",
-          html: `<p>With load described, you can ask what happens as it grows, in two ways. <em>Increase a load parameter and keep resources (CPU, memory, network bandwidth) fixed: how does performance change?</em> Or: <em>increase a load parameter: how much must resources grow to keep performance the same?</em> Both need performance numbers.</p>
-<p>A batch system such as Hadoop usually cares about <strong>throughput</strong>: records processed per second, or total time to run a job on a dataset of a given size. (Ideally job time = dataset size / throughput; in practice it's longer, because of skew and waiting for the slowest task, as Chapter 10 shows.) An online system cares more about <strong>response time</strong>: the time between a client sending a request and receiving the response. That time has several parts:</p>`,
+          html: `<p>Once you've described the load, ask what happens if it grows. <em>With the same CPU, memory and network bandwidth, how does performance change as a load parameter grows?</em> Or flip the question: <em>how much more capacity would you need to keep performance the same?</em> Either way, you need a way to measure performance.</p>
+<p>For a batch system such as Hadoop, you usually care about <strong>throughput</strong>, or how many records it processes per second. You can also measure how long a job takes on a dataset of a given size. Ideally, job time = dataset size / throughput. In practice it takes longer because of skew and waiting for the slowest task, as Chapter 10 shows. An online system cares more about <strong>response time</strong>: the time between a client sending a request and receiving the response. That time has several parts:</p>`,
         },
         {
           type: "diagram",
@@ -848,41 +860,41 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "text",
           html: `<h3>Latency is not response time</h3>
-<p>The words are often used as synonyms, but the book separates them. <strong>Response time</strong> is what the client sees: the actual work of processing the request (the <em>service time</em>) plus network and queueing delays. <strong>Latency</strong> is the time a request spends waiting to be handled, while it is <em>latent</em>, awaiting service. Not everyone follows this distinction, so say which you mean.</p>
+<p>People often use these words as synonyms, but the book separates them. <strong>Response time</strong> is what the client sees. It includes the actual work of processing the request, called the <em>service time</em>, plus network and queueing delays. <strong>Latency</strong> is the time a request spends waiting to be handled. While <em>latent</em>, it is awaiting service. Not everyone follows this distinction, so say which you mean.</p>
 <h3>One request, many answers</h3>
-<p>Send the same request repeatedly and the response time differs each time. Across many requests, response time is a <strong>distribution</strong>: most requests are reasonably fast, with occasional outliers that take much longer. Some outliers are genuinely expensive requests, but identical requests get unlucky too: a context switch to a background process, a lost packet and its TCP retransmission, a garbage-collection pause, a page fault forcing a disk read, even mechanical vibration in the server rack.</p>
+<p>Send the same request repeatedly and the response time differs each time. Across many requests, response time forms a <strong>distribution</strong>. Most requests are reasonably fast, but occasional outliers take much longer. Some outliers are genuinely expensive requests. Identical requests can get unlucky too. A context switch might hand the CPU to a background process. A lost packet needs a TCP retransmission. Garbage collection can pause the process, or a page fault can force a disk read. Even mechanical vibration in the server rack can add delay.</p>
 <h3>Why the mean misleads</h3>
-<p>Dashboards love the <strong>mean</strong>, but it doesn't tell you how many users actually experienced that delay. <strong>Percentiles</strong> work better. Sort the response times from fastest to slowest; the <strong>median</strong> (p50) is the halfway point, with half of requests faster and half slower. But the median describes one request. A user loading a page with five resources has far more than a 50% chance that at least one is slower than the median: with five independent requests it's 1 − 0.5<sup>5</sup> ≈ 97%.</p>
-<p>To see how bad the outliers are, look higher: <strong>p95, p99 and p999</strong> (99.9th) are the thresholds that 95%, 99% and 99.9% of requests are faster than. These <strong>tail latencies</strong> directly shape users' experience.</p>
-<p>The sandbox below holds 2,000 synthetic response times (illustrative, not measured) with live markers for the mean and four percentiles. Switch on real sources of slowness, append 30-second timeouts, or split traffic across two servers.</p>`,
+<p>Dashboards love the <strong>mean</strong>, but it doesn't tell you how many users actually experienced that delay. <strong>Percentiles</strong> work better. Sort the response times from fastest to slowest. The <strong>median</strong> (p50) is the halfway point: half of requests are faster and half slower. But the median describes one request. Suppose a page loads five resources. The user's chance of at least one being slower than the median is far above 50%. With five independent requests, it is 1 − 0.5<sup>5</sup> ≈ 97%.</p>
+<p>To see how bad the outliers are, look higher. <strong>p95, p99 and p999</strong> (99.9th) are the thresholds that 95%, 99% and 99.9% of requests are faster than. These <strong>tail latencies</strong> directly shape users' experience.</p>
+<p>The sandbox below holds 2,000 synthetic response times. They are illustrative, not measured. Live markers show the mean and four percentiles. Switch on real sources of slowness, append 30-second timeouts, or split traffic across two servers.</p>`,
         },
         {
           type: "viz",
           id: "ch1/percentiles",
           title: "Mean vs percentiles",
-          caption: "Try adding a 30 s timeout or two, then toggling TCP retransmits and cache misses, then switching to Two servers. Notice that one timeout shifts the mean while the median barely moves, that each source of slowness moves a different percentile, and that the average of the two servers' p99s lands well below the true p99.",
+          caption: "Try adding a 30 s timeout or two. Then toggle TCP retransmits and cache misses, and switch to Two servers. Notice that one timeout shifts the mean while the median barely moves. Each source of slowness moves a different percentile. Also, the average of the two servers' p99s lands well below the true p99.",
         },
         {
           type: "text",
-          html: `<p>Each source of slowness lived in a different part of the distribution. Cache misses (5% of requests) moved p95 and p99 but barely moved the median. Retransmits (0.5%) barely touched p95 yet roughly doubled p99.9. One timeout moved the mean by about 15 ms without changing the typical request. No single number captures that; a handful of percentiles does.</p>
+          html: `<p>Each source of slowness lived in a different part of the distribution. Cache misses (5% of requests) moved p95 and p99 but barely moved the median. Retransmits (0.5%) barely touched p95 yet roughly doubled p99.9. One timeout moved the mean by about 15 ms without changing the typical request. No single number captures that. A handful of percentiles does.</p>
 <h3>Which percentile should you care about?</h3>
-<p>Amazon writes the response-time targets of its internal services at p99.9, a threshold only 1 request in 1,000 exceeds. Why care about so few? Because those slow requests are not random: they tend to come from customers with long purchase histories, whose accounts carry the most data, and those are the customers Amazon least wants to lose. The book also cites Amazon's finding that 100 ms of added response time cost about 1% of sales, and a separate report tying a one-second delay to a 16% drop in a customer-satisfaction score.</p>
-<p>There is a limit: Amazon judged optimizing p99.99 (1 in 10,000) too expensive. The extreme tail is dominated by random events outside your control, and each extra nine costs more for less benefit.</p>
+<p>Amazon writes the response-time targets of its internal services at p99.9. Only 1 request in 1,000 exceeds that threshold. Why care about so few? Those slow requests are not random. They tend to come from customers with long purchase histories, whose accounts carry the most data. Those are the customers Amazon least wants to lose. The book also cites Amazon's finding that 100 ms of added response time cost about 1% of sales. A separate report tied a one-second delay to a 16% drop in a customer-satisfaction score.</p>
+<p>There is a limit. Amazon judged optimizing p99.99 (1 in 10,000) too expensive. Random events outside your control dominate the extreme tail. Each extra nine costs more for less benefit.</p>
 <h3>SLOs and SLAs</h3>
-<p>Percentiles go into targets and contracts. A <strong>service level objective (SLO)</strong> or <strong>service level agreement (SLA)</strong> defines a service's expected performance and availability. For example: the service counts as up if its median response time is under 200 ms and its p99 under 1 s (slower, and it might as well be down), and it must be up at least 99.9% of the time. Miss an SLA and clients may be owed a refund.</p>
-<p>Google's SRE vocabulary (beyond the book) splits this three ways: the <strong>SLI</strong> is the measured indicator (say, the fraction of requests completing within 300 ms at the load balancer), the <strong>SLO</strong> your internal target for it over a window, and the <strong>SLA</strong> the external contract with consequences. Latency SLIs should be percentiles or "fraction under a threshold", never a mean.</p>
+<p>Percentiles go into targets and contracts. A <strong>service level objective (SLO)</strong> or <strong>service level agreement (SLA)</strong> defines expected performance and availability. For example, a service might count as up when its median response time is under 200 ms and its p99 is under 1 s. Slower than that, and it might as well be down. The service must then be up at least 99.9% of the time. Miss an SLA and clients may be owed a refund.</p>
+<p>Google's SRE vocabulary, which goes beyond the book, splits this three ways. A <strong>service level indicator (SLI)</strong> is a measurement, such as the fraction of requests that finish within 300 ms at the load balancer. The <strong>SLO</strong> is your internal target for that indicator over a window. The <strong>SLA</strong> is the external contract with consequences. Latency SLIs should use percentiles or "fraction under a threshold", never a mean.</p>
 <h3>Computing percentiles in production</h3>
-<p>Dashboards typically keep a rolling window (say, the last 10 minutes of requests) and recompute percentiles every minute. Keeping and sorting every value is expensive, so real systems use cheap approximations such as forward decay, t-digest and HdrHistogram.</p>
-<p>Aggregation is where teams go wrong. Averaging percentiles, to lower time resolution or to combine machines, is mathematically meaningless. Instead <strong>add the histograms</strong> (or merge the sketches) and compute the percentile from the combined data, as the sandbox's Two servers mode does for its "true p99".</p>`,
+<p>Dashboards typically keep a rolling window, such as the last 10 minutes of requests. They recompute percentiles every minute. Keeping and sorting every value is expensive. Real systems use cheap approximations such as forward decay, t-digest and HdrHistogram.</p>
+<p>Aggregation is where teams go wrong. Teams might average percentiles to lower time resolution or combine machines. That is mathematically meaningless. Instead, <strong>add the histograms</strong> or merge the sketches. Then compute the percentile from the combined data. The sandbox's Two servers mode does this for its "true p99".</p>`,
         },
         {
           type: "callout",
           tone: "mistake",
           title: "Three latency myths",
           html: `<ul>
-<li><strong>"Average the per-server p99s to get the fleet's p99."</strong> Percentiles don't average. In the sandbox the average comes out far too low; with other data it can be too high. Merge the histograms instead.</li>
+<li><strong>"Average the per-server p99s to get the fleet's p99."</strong> Percentiles don't average. In the sandbox, the average comes out far too low. With other data, it can be too high. Merge the histograms instead.</li>
 <li><strong>"A p99 of 200 ms means 99% of users are fine."</strong> Percentiles count requests, not users. Heavy users send many requests and hit the tail far more often than 1% of the time.</li>
-<li><strong>"Mean ± standard deviation summarizes latency."</strong> Those suit symmetric, bell-shaped data. Response times are skewed, often with several humps (cache hit versus miss), so a standard deviation describes no real request.</li>
+<li><strong>"Mean ± standard deviation summarizes latency."</strong> Those suit symmetric, bell-shaped data. Response times are skewed and often have several humps, such as cache hit versus miss. A standard deviation describes no real request.</li>
 </ul>`,
         },
         {
@@ -893,20 +905,20 @@ DDIA.registerDeepDive("ch1", {
               title: "Dynamo's SLA at the 99.9th percentile",
               year: "2007",
               tag: "paper",
-              html: `<p>The Dynamo paper gives a typical internal SLA: respond within 300 ms for 99.9% of requests at a peak load of 500 requests per second. It explains that Amazon targets the 99.9th percentile rather than the mean or median so that all customers, not just most, get a good experience, and that one page can call over 150 services, each bound by such a contract.</p>`,
+              html: `<p>The Dynamo paper gives a typical internal SLA. Respond within 300 ms for 99.9% of requests at a peak load of 500 requests per second. Amazon targets the 99.9th percentile rather than the mean or median. The goal is a good experience for all customers, including the ones whose requests are slowest. One page can call over 150 services, each bound by such a contract.</p>`,
             },
             {
               org: "Amazon",
               title: "Latency and sales",
               tag: "as reported",
-              html: `<p>The book cites Amazon's observation that a 100 ms increase in response time reduced sales by about 1%. It is an often-repeated internal finding rather than a published study, so treat the exact figure as reported, not measured by you.</p>`,
+              html: `<p>The book cites Amazon's observation that a 100 ms increase in response time reduced sales by about 1%. This is an often-repeated internal finding, not a published study. Treat the exact figure as reported, not as something you measured.</p>`,
             },
             {
               org: "Google SRE",
               title: "SLIs, SLOs and error budgets",
               year: "2016",
               tag: "book",
-              html: `<p>Google's <em>Site Reliability Engineering</em> book frames service health as SLIs and SLOs, recommends percentiles rather than averages for latency, and uses error budgets (100% minus the SLO) to decide when to ship and when to slow down.</p>`,
+              html: `<p>Google's <em>Site Reliability Engineering</em> book frames service health as SLIs and SLOs. It recommends percentiles rather than averages for latency. Error budgets, meaning 100% minus the SLO, help teams decide when to ship and when to slow down.</p>`,
             },
             {
               org: "Prometheus / DDSketch",
@@ -919,12 +931,12 @@ DDIA.registerDeepDive("ch1", {
         {
           type: "callout",
           tone: "modern",
-          html: `<p>Monitoring tools have absorbed the "merge histograms, never average percentiles" lesson. Prometheus histogram buckets from many instances can be summed and turned into a percentile with <code>histogram_quantile</code>, while precomputed summary quantiles can't be combined. Exponential (native) histograms in Prometheus and OpenTelemetry, and mergeable sketches such as Datadog's DDSketch, make correct aggregation cheap across thousands of hosts.</p>`,
+          html: `<p>Monitoring tools have absorbed the "merge histograms, never average percentiles" lesson. You can sum Prometheus histogram buckets from many instances. Then turn them into a percentile with <code>histogram_quantile</code>. Precomputed summary quantiles can't be combined. Prometheus and OpenTelemetry have exponential (native) histograms. Mergeable sketches such as Datadog's DDSketch are another option. Both make correct aggregation cheap across thousands of hosts.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>When asked to set a performance target, avoid "average latency under 100 ms". Say something like "p50 under 100 ms and p99 under 500 ms, measured at the load balancer over 28 days, at an expected peak of 2k requests/s". Then show you know the traps: server-side timers miss queueing, so measure close to the client (see "Why the queue, not the work, makes requests slow"); aggregate by merging histograms; and a page that fans out to many backends turns their tail into the common case (see "Why the slowest call wins").</p>`,
+          html: `<p>When asked to set a performance target, interviewers want a precise measure and an awareness of the traps. Avoid "average latency under 100 ms". Say something like "p50 under 100 ms and p99 under 500 ms, measured at the load balancer over 28 days, at an expected peak of 2k requests/s". Server-side timers miss queueing, so measure close to the client. See "Why the queue, not the work, makes requests slow". Aggregate by merging histograms. Finally, a page that fans out to many backends turns their tail into the common case. See "Why the slowest call wins".</p>`,
         },
         {
           type: "quiz",
@@ -936,7 +948,7 @@ DDIA.registerDeepDive("ch1", {
             "The p99 must be about 240 ms",
           ],
           answer: 1,
-          explain: "Response times are right-skewed: most are fast, a few are very slow, and those few pull the mean up until it describes almost no actual request. The median says half of requests finish within 40 ms. Option C is wrong because nothing forces the mean and median to match; they coincide only for symmetric distributions, and a mean above the median is the normal signature of a long tail. Nothing lets you derive p99 from these two numbers (D): you have to measure the tail.",
+          explain: "Response times are right-skewed. Most are fast, but a few very slow requests pull the mean up until it describes almost no actual request. The median says half of requests finish within 40 ms. Option C is wrong because nothing forces the mean and median to match. They coincide only for symmetric distributions. A mean above the median is the normal sign of a long tail. Option D is also wrong: you can't derive p99 from these two numbers. You have to measure the tail.",
         },
       ],
     },

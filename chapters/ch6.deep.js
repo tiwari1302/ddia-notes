@@ -2,8 +2,10 @@
 // secondary indexes). Part 2 (rebalancing and request routing) lives in ch6.deep2.js.
 // Authoring guide: docs/AUTHORING.md
 DDIA.registerDeepDive("ch6", {
-  hook: `<p>Imagine a smart-thermostat startup (made up, but the numbers are typical). Its 200,000 devices each report a reading every minute, about 3,300 writes a second, and it stores them under a key that starts with the timestamp, splitting each day into four 6-hour ranges, one per node: 00:00–05:59 on node 1, 06:00–11:59 on node 2, and so on. At 14:00 the dashboard shows node 3 at 100% CPU and the other three nearly idle, because every thermostat is writing "now" and "now" lives on one node. The team switches to hashing the key and the writes even out, but the "this thermostat, last 2 hours" page now has to ask all four nodes and is only as fast as the slowest one. Then the business doubles, they add a fifth node, place keys with <code>hash(key) mod 5</code> instead of <code>mod 4</code>, and about <strong>80% of all readings</strong> start moving at once.</p>
-<p>Cutting data into pieces is easy. Cutting it so that load stays even, the queries you care about touch one piece, and growth moves only what it must is the hard part, and it is what this chapter is about. Each section below fixes one of the startup's failures: choosing the key, handling skew, indexing by something other than the key, rebalancing, and finding the right node.</p>`,
+  hook: `<p>Picture a smart-thermostat startup. The company is made up, but the numbers are typical. Its 200,000 devices each report a reading every minute. That's about 3,300 writes a second. The key starts with the timestamp, and each node takes one of the day's four 6-hour ranges. Node 1 gets 00:00–05:59, node 2 gets 06:00–11:59, and so on.</p>
+<p>At 14:00 the dashboard shows node 3 at 100% CPU. The other three are nearly idle: every thermostat writes to "now", and "now" lives on one node. The team switches to hashing the key and the writes even out. But the "this thermostat, last 2 hours" page now asks all four nodes and waits for the slowest.</p>
+<p>Then the business doubles and the team adds a fifth node. They switch from <code>mod 4</code> to <code>hash(key) mod 5</code>. About <strong>80% of all readings</strong> start moving at once.</p>
+<p>Cutting data into pieces is easy. Can you keep the load even, answer the queries that matter from one piece, and move only what you must as you grow? That's the hard part, and it's what this chapter is about. Each section fixes one of the startup's failures. You'll pick a key, deal with uneven load (skew), index by something other than the key, rebalance the data, and find the right node.</p>`,
   sections: [
     // ------------------------------------------------------------------
     {
@@ -12,25 +14,29 @@ DDIA.registerDeepDive("ch6", {
       kicker: "Motivation",
       concepts: ["partition", "partitioning-and-replication"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>When one machine can't keep up, making copies still leaves every copy doing all the writes. Split the records across machines instead, and use each record's key to tell you where to look for it.</p>` },
         {
           type: "problem",
           title: "One machine, one ceiling",
-          html: `<p>Picture an orders database on a single Postgres primary (illustrative, but typical): 8 TB of data on a 10 TB volume, 25,000 writes per second, CPU at 85%, and the largest instance your cloud provider sells is perhaps twice as big. A bigger machine buys you a year, not a solution.</p>
-<p>Read replicas don't help with this. Each replica stores all 8 TB and replays all 25,000 writes per second, so replication (Chapter 5) multiplies read capacity and availability but leaves data volume and write throughput exactly where they were. Very large single databases also get painful to operate: Notion has described Postgres's VACUUM process stalling on its single pre-sharding database, and Figma has written about vacuum becoming a reliability risk on multi-terabyte tables.</p>
-<p>So the data has to be split across machines, and both obvious splits fail. Put each new record on a random node and the balance is perfect, but nobody can find anything: a read for one key has to ask every node. Split by an attribute that looks natural, say customers A–M on node 1 and N–Z on node 2, and every record is findable, but the two halves are almost never equal in size or in traffic.</p>`,
+          html: `<p>Picture an orders database on a single Postgres primary. The example is made up, but the numbers are typical. It holds 8 TB on a 10 TB volume and handles 25,000 writes per second. The CPU is at 85%, and the biggest instance your cloud provider sells is perhaps twice as big. A bigger machine buys you a year, not a solution.</p>
+<p>Read replicas don't help here. Each stores all 8 TB and replays all 25,000 writes per second. Replication (Chapter 5) gives you more read capacity and better availability. It doesn't increase how much data you can store or how fast you can write it.</p>
+<p>Very large single databases are also harder to run. Notion described Postgres VACUUM stalling on its single database before sharding. Figma has written about vacuum becoming a reliability risk on multi-terabyte tables.</p>
+<p>You need to split the data, but both obvious splits have a catch. Place new records randomly and you get perfect balance, but a lookup has to ask every node. Split customers A–M onto node 1 and N–Z onto node 2, and you can find every record. But the two halves almost never have the same amount of data or traffic.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Give every record exactly <strong>one home partition</strong>, chosen by a <strong>deterministic function of its key</strong>. Choose the function so that data and query load spread evenly, and any component can compute where a key lives without asking around.</p>`,
+          html: `<p>Give every record exactly <strong>one home partition</strong>. Pick it with a <strong>deterministic function of its key</strong>: the same key always gives the same result. Choose a function that spreads data and queries evenly. Then any component can work out where a key lives without asking around.</p>`,
         },
         {
           type: "text",
           html: `<h3>One home per record</h3>
-<p>A <strong>partition</strong> is a slice of the data. Every record (a row, a document, a key-value pair) belongs to exactly one partition, and each partition behaves like a small database of its own that can live on its own machine. Some operations will still have to touch several partitions, and much of this chapter is about keeping those rare and cheap.</p>
-<p>Almost every system has its own word for a partition. MongoDB, Elasticsearch and SolrCloud say <em>shard</em>; HBase says <em>region</em>; Bigtable says <em>tablet</em>; Couchbase says <em>vBucket</em>; Riak says <em>vnode</em>; Spanner calls its key-range pieces <em>splits</em>. Cassandra places data by token ranges (its vnodes) and, confusingly, uses <em>partition</em> for something smaller: the set of rows that share one partition key. Kafka's topic partitions are partitioned logs, covered in Chapter 11. And none of this has anything to do with a <strong>network partition</strong>, the communication failure of Chapter 8: same word, unrelated idea.</p>
-<p>The goal is to spread <em>both</em> data and query load evenly. Get it right and 10 nodes store 10 times as much as one and handle roughly 10 times the reads and writes, at least for queries that touch a single partition. Get it wrong and you have <strong>skew</strong>: some partitions hold more data or receive more requests than others. The extreme case is a <strong>hot spot</strong>, a partition taking a disproportionate share of the load. With bad enough skew, 10 nodes deliver the throughput of one while nine sit idle.</p>
-<h3>Why placement must be a function of the key</h3>
-<p>Random placement balances perfectly but loses <strong>addressability</strong>. Nothing about the key tells you where its record went, so every lookup turns into a broadcast to all nodes. The fix is to make placement a deterministic function of the key. Then any component (a client library, a routing proxy, the database itself) can compute where <code>user:77</code> lives and send one request there. The next two sections cover the two classic functions: keep keys in sorted ranges, or hash them.</p>`,
+<p>A <strong>partition</strong> is a slice of the data. Each record belongs to exactly one slice, whether it's a row, a document or a key-value pair. Each partition behaves like a small database and can live on its own machine. Some operations still touch several partitions. Much of this chapter is about keeping those operations rare and cheap.</p>
+<p>Almost every system has its own word for a partition. MongoDB, Elasticsearch and SolrCloud say <em>shard</em>. HBase says <em>region</em> and Bigtable says <em>tablet</em>. Couchbase says <em>vBucket</em> and Riak says <em>vnode</em>. Spanner calls its key ranges <em>splits</em>.</p>
+<p>Cassandra places data by token ranges, which it calls vnodes. Confusingly, it uses <em>partition</em> for something smaller: the rows that share one partition key. Kafka's topic partitions are slices of a log (Chapter 11). A <strong>network partition</strong> is a communication failure (Chapter 8). Same word, unrelated idea.</p>
+<p>The goal is to spread <em>both</em> data and query load evenly. Get it right and 10 nodes store 10 times as much as one. They can also handle roughly 10 times the reads and writes for queries that touch a single partition.</p>
+<p>Get it wrong and you have <strong>skew</strong>: some partitions hold more data or receive more requests than others. The extreme case is a <strong>hot spot</strong>, a partition taking a disproportionate share of the load. With bad enough skew, 10 nodes deliver the throughput of one while nine sit idle.</p>
+<h3>Why the key tells you where to look</h3>
+<p>Random placement gives you perfect balance but costs you <strong>addressability</strong>: the key can't tell you where to look. Every lookup has to ask all nodes. If placement is a deterministic function of the key, a client library, routing proxy or database can find <code>user:77</code> with one request. The next two sections show the usual choices: keep keys in sorted ranges, or hash them.</p>`,
         },
         {
           type: "diagram",
@@ -120,13 +126,14 @@ DDIA.registerDeepDive("ch6", {
   <text x="480" y="200" font-size="12" text-anchor="middle" style="fill: var(--viz-ok)">every read goes to exactly one node</text>
   </g>
 </svg>`,
-          caption: `Both layouts can be perfectly balanced. Only the right one is addressable: because placement is computed from the key, the client never has to ask where a record lives.`,
+          caption: `Both layouts can be perfectly balanced. On the right, the client can work out where a record lives from its key. It never has to ask around.`,
         },
         {
           type: "text",
           html: `<h3>Partitions are replicated too</h3>
-<p>Partitioning and replication solve different problems, so real systems combine them. Each partition is copied to several nodes (Chapter 5), which means every node stores replicas of many partitions. With single-leader replication each partition has its own leader, and the leaders are spread out: a node is the leader for some partitions and a follower for others. When a node dies, only the partitions it led need a failover, and its work is picked up by several survivors instead of one.</p>
-<p>The choice of replication scheme is mostly independent of the choice of partitioning scheme. Everything in Chapter 5 (leaders and followers, quorums, replication lag) applies to each partition separately, so the rest of this chapter mostly sets replication aside and treats a partition as one logical unit.</p>`,
+<p>Partitioning and replication solve different problems, so real systems combine them. The database copies each partition to several nodes (Chapter 5). Each node thus holds copies of many partitions. With single-leader replication, each partition has its own leader. The leaders are spread out, so a node can lead some partitions and follow others.</p>
+<p>When a node dies, only the partitions it led need a failover, meaning a switch to a new leader. Several surviving nodes share its work instead of one taking it all.</p>
+<p>You can usually choose how to replicate independently of how you partition. Leaders and followers, quorums, and replication lag all apply to each partition separately (Chapter 5). We'll mostly set replication aside here and treat a partition as one logical unit.</p>`,
         },
         {
           type: "diagram",
@@ -204,28 +211,30 @@ DDIA.registerDeepDive("ch6", {
   <rect x="128" y="236" width="64" height="32" rx="6" style="fill: var(--viz-c2-soft); stroke: var(--viz-c2)"/><text x="160" y="256" font-size="12" text-anchor="middle">follower</text>
   <rect x="288" y="236" width="64" height="32" rx="6" style="fill: var(--viz-c1-soft); stroke: var(--viz-c1)"/><text x="320" y="256" font-size="12" font-weight="700" text-anchor="middle">leader</text>
 </svg>`,
-          caption: `Every node is a leader for some partitions and a follower for others, so load and the impact of a failure spread evenly. Dashed arrows run from each partition's leader to its two followers; if Node 3 dies, only P3 needs a new leader.`,
+          caption: `Each node leads some partitions and follows others. That spreads both load and the impact of a failure. The dashed arrows run from each leader to its two followers. If Node 3 dies, only P3 needs a new leader.`,
         },
         {
           type: "text",
           html: `<h3>Who does what</h3>
-<p>The division of labor is worth memorizing. <strong>Partitioning</strong> scales data volume and write throughput, because each node stores and writes only its share. <strong>Replication</strong> provides fault tolerance and scales reads, because every copy can answer them. A system with only replication still has a single-machine ceiling for writes; a system with only partitioning loses data whenever one disk dies.</p>
-<p>Queries that stay inside one partition scale out almost perfectly: each is served by one node, so twice the nodes give roughly twice the throughput. The cost lives elsewhere: in queries that span partitions, in transactions that must commit atomically on several machines, and in <a href="#/ch6/learn/secondary-indexes">secondary indexes</a>.</p>
+<p><strong>Partitioning</strong> lets you store more data and handle more writes. Each node stores and writes only its share. <strong>Replication</strong> gives you fault tolerance and more read capacity because every copy can answer reads. With replication alone, writes still hit the ceiling of one machine. With partitioning alone, you lose data whenever one disk dies.</p>
+<p>If a query stays inside one partition, one node can answer it. Double the nodes and you get roughly double the throughput for those queries. The work gets harder for queries that span partitions, for transactions that must commit as one on several machines, and for <a href="#/ch6/learn/secondary-indexes">secondary indexes</a>.</p>
 <h3>Three different things called partitioning</h3>
 <ul>
-<li><strong>Horizontal partitioning (sharding)</strong>: the rows of one table spread across machines by key. This is the chapter's subject.</li>
-<li><strong>Vertical partitioning</strong>: different tables, or groups of columns, moved to different databases. Often the cheaper first step, because each piece stays an ordinary single-node database.</li>
-<li><strong>Single-node table partitioning</strong>: PostgreSQL's declarative partitioning or MySQL's partitioned tables split one table into pieces on <em>one</em> server. Queries can skip irrelevant pieces (partition pruning) and dropping last month's data is instant, but it adds no capacity: the server's CPU, memory and disk are unchanged.</li>
+<li><strong>Horizontal partitioning (sharding)</strong> spreads the rows of one table across machines by key. That's what this chapter covers.</li>
+<li><strong>Vertical partitioning</strong> moves whole tables or groups of columns to different databases. It's often cheaper to do first because each piece stays an ordinary single-node database.</li>
+<li><strong>Single-node table partitioning</strong> splits one table into pieces on <em>one</em> server. PostgreSQL's declarative partitioning and MySQL's partitioned tables do this. Queries can skip pieces they don't need (partition pruning). Dropping last month's data is instant. But it adds no capacity: the server has the same CPU, memory and disk.</li>
 </ul>
-<p>"We partitioned the events table by month" in Postgres is a retention and pruning technique, not a scaling strategy. Interviewers notice when candidates blur the three.</p>
+<p>"We partitioned the events table by month" in Postgres is a way to handle retention and pruning. It isn't a scaling strategy. Interviewers notice when candidates blur the three.</p>
 <h3>When not to partition</h3>
-<p>If the data and the write load fit on one machine, with replicas for reads and fault tolerance, don't partition. Scale the machine up, add read replicas, and consider moving whole tables to separate databases before splitting any table's rows. Sharding makes every cross-entity query, transaction and schema change harder for as long as the system exists. Figma scaled up and moved groups of tables into their own databases before it sharded any rows; Notion ran a single Postgres database until it was clearly outgrowing it.</p>`,
+<p>Can one machine still handle the data and writes, with replicas for reads and fault tolerance? Don't partition yet. Scale up the machine, add read replicas, and consider moving whole tables to separate databases before you split any table's rows.</p>
+<p>Sharding makes every cross-entity query, transaction and schema change harder for the life of the system. Figma scaled up and moved groups of tables into their own databases before sharding any rows. Notion kept one Postgres database until it was clearly outgrowing it.</p>`,
         },
         {
           type: "callout",
           tone: "history",
           title: "An old idea, rediscovered twice",
-          html: `<p>Partitioning is not a NoSQL invention. Parallel databases such as Teradata and Tandem NonStop SQL spread tables across many machines in the 1980s and ran queries on all partitions at once. The mid-2000s rediscovered the idea at web scale: Bigtable (2006), Dynamo (2007) and the systems they inspired, such as HBase, Cassandra and Riak, alongside MongoDB and Hadoop. Most of them partitioned key-value or document data and gave up joins and multi-partition transactions to do it. Distributed SQL databases (Spanner, CockroachDB, TiDB, YugabyteDB) later brought SQL and transactions back while splitting and moving partitions automatically.</p>`,
+          html: `<p>Partitioning predates NoSQL. In the 1980s, parallel databases like Teradata and Tandem NonStop SQL spread tables across many machines. They ran queries on all partitions at once.</p>
+<p>In the mid-2000s, Bigtable (2006) and Dynamo (2007) used the idea at web scale. They inspired HBase, Cassandra and Riak, which appeared alongside MongoDB and Hadoop. Most of these systems split key-value or document data and gave up joins and multi-partition transactions to do it. Distributed SQL databases like Spanner, CockroachDB, TiDB and YugabyteDB later brought SQL and transactions back. They also split and move partitions automatically.</p>`,
         },
         {
           type: "realworld",
@@ -234,19 +243,19 @@ DDIA.registerDeepDive("ch6", {
               org: "Instagram",
               year: "2012",
               tag: "logical shards",
-              html: `"Sharding &amp; IDs at Instagram" describes many <strong>logical shards</strong> (Postgres schemas) mapped onto far fewer physical database servers, so a logical shard can move to a new server without re-splitting any data. Each 64-bit ID packs 41 bits of millisecond timestamp, 13 bits of logical shard ID and a 10-bit per-shard sequence, so the shard can be read straight out of the ID.`,
+              html: `Instagram mapped many <strong>logical shards</strong> (Postgres schemas) onto far fewer physical database servers, as described in "Sharding &amp; IDs at Instagram". A shard can move to a new server without splitting its data again. Each 64-bit ID packs 41 bits of millisecond timestamp, 13 bits of logical shard ID and a 10-bit per-shard sequence. You can read the shard straight out of the ID.`,
             },
             {
               org: "Notion",
               year: "2021",
               tag: "480 logical shards",
-              html: `Notion split its monolithic Postgres into <strong>480 logical shards</strong> (Postgres schemas) spread over 32 physical databases, 15 per database, partitioned by <strong>workspace ID</strong>, because nearly every query is scoped to one workspace and each workspace's data then stays together. The count 480 was chosen for its many divisors, so the logical shards spread evenly over many possible host counts (<a href="#/ch6/learn/rebalancing-strategies">rebalancing strategies</a> covers the later re-shard).`,
+              html: `Notion split one Postgres database into <strong>480 logical shards</strong> (Postgres schemas). It put them on 32 physical databases, 15 per database. Nearly every query targets one workspace, so Notion used <strong>workspace ID</strong> to keep each workspace's data together. Notion chose 480 because it has many divisors, so the shards can spread evenly across many possible host counts (see <a href="#/ch6/learn/rebalancing-strategies">rebalancing strategies</a> for the later re-shard).`,
             },
             {
               org: "Figma",
               year: "2024",
               tag: "vertical first",
-              html: `Figma's databases team scaled Postgres vertically first, then moved groups of tables into their own databases (vertical partitioning), and only then sharded rows horizontally. Tables that share a shard key are grouped into "colos" so joins and transactions within a colo stay on one shard; logical sharding was rolled out before physical sharding to reduce risk; and a query proxy (DBProxy) parses and routes queries, scatter-gathering those that lack a shard key.`,
+              html: `Figma's databases team scaled Postgres up first, moved groups of tables to separate databases (vertical partitioning), then split rows across machines (horizontal sharding). Tables that share a shard key go into "colos" so joins and transactions within a colo stay on one shard. The team rolled out logical sharding before physical sharding to reduce risk. A query proxy, DBProxy, parses and routes queries. A query without a shard key gets scatter-gather: the proxy sends it to the shards and combines their answers.`,
             },
           ],
         },
@@ -256,32 +265,35 @@ DDIA.registerDeepDive("ch6", {
           consLabel: "What it costs",
           pros: [
             "Storage and write throughput grow with the node count, past any single machine's ceiling.",
-            "Smaller datasets per node: faster backups, restores, index builds and maintenance such as vacuum.",
-            "Smaller blast radius: a dead node affects only the partitions it held, and leadership is spread out.",
-            "Queries scoped to one partition scale out almost linearly.",
+            "Each node holds less data. Backups, restores, index builds and maintenance like vacuum go faster.",
+            "A dead node affects only the partitions it held. Leadership is spread out.",
+            "For queries that stay in one partition, twice as many nodes means roughly twice the throughput.",
           ],
           cons: [
-            "You must choose a partition key, and changing it later means moving essentially all the data.",
-            "Queries without the partition key become scatter-gather; transactions across partitions need distributed commit (Chapter 9).",
-            "Secondary indexes and uniqueness constraints get hard (see the section on secondary indexes).",
-            "Skew and hot spots can waste most of the cluster.",
-            "New machinery to run: rebalancing, request routing and a partition map that must stay correct.",
+            "You have to pick a partition key. Changing it later moves almost all the data.",
+            "Queries without the partition key use scatter-gather. Transactions across partitions need distributed commit (Chapter 9).",
+            "Secondary indexes and uniqueness constraints get harder (see the section on secondary indexes).",
+            "Skew and hot spots can leave most of the cluster idle.",
+            "You have to rebalance data, route requests and keep the partition map correct.",
           ],
         },
         {
           type: "callout",
           tone: "modern",
           title: "Sharding you can buy",
-          html: `<p>Since the book, partitioning has become something many teams buy rather than build. Distributed SQL databases (Cloud Spanner, generally available since 2017, plus CockroachDB, TiDB and YugabyteDB) split key ranges and move them between nodes automatically. Sharding layers keep a familiar engine underneath: Vitess for MySQL (created at YouTube; Slack described its migration onto it in 2020) and Citus for Postgres. And teams that sharded Postgres themselves, such as Notion (2021) and Figma (2024), published detailed accounts that are among the best free case studies on choosing a partition key.</p>`,
+          html: `<p>Since the book came out, many teams have bought partitioning rather than built it. Distributed SQL databases such as Cloud Spanner, CockroachDB, TiDB and YugabyteDB split key ranges and move them between nodes automatically. Cloud Spanner has been generally available since 2017.</p>
+<p>A sharding layer lets you keep the database you know. Vitess is for MySQL, and Citus is for Postgres. YouTube created Vitess, and Slack described its migration to it in 2020. If you're choosing a partition key, look at Notion (2021) and Figma (2024). Their detailed accounts of sharding Postgres themselves are among the best free case studies.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>A common prompt: "Our database is running out of room. Read replicas or sharding?" A strong answer starts by asking which resource is exhausted. If it is read load, use replicas or a cache. If it is storage or write throughput, replicas cannot help, because every replica holds all the data and applies every write; you need partitioning, but try scaling up and vertical partitioning first. Then name a partition key and justify it from the access patterns ("which entity are the busiest queries scoped to?"), and say what gets harder: cross-shard queries, transactions, secondary indexes and rebalancing. Confusing sharding with single-node table partitioning, or with network partitions, is an instant red flag.</p>`,
+          html: `<p>A common prompt: "Our database is running out of room. Read replicas or sharding?" The interviewer wants to see you ask which resource is running out.</p>
+<p>A good answer goes like this. If the bottleneck is read load, use replicas or a cache. If it's storage or write throughput, replicas can't help, because each one holds all the data and applies every write. You need partitioning, but try scaling up and vertical partitioning first. Pick a shard key by asking which entity the busiest queries target. Then explain what gets harder: cross-shard queries, transactions, secondary indexes and rebalancing.</p>
+<p>Keep sharding separate from single-node table partitioning and network partitions. Confusing them is an instant red flag.</p>`,
         },
         {
           type: "quiz",
-          q: "To guarantee perfectly even balance, a team stores each new record on a randomly chosen node out of 10. What is the main problem?",
+          q: "A team wants perfectly even balance. It picks one of 10 nodes at random for each new record. What's the main drawback?",
           options: [
             "Writes get slower because generating random numbers is expensive",
             "A read for a specific key cannot know which node holds it, so it must ask all 10 nodes",
@@ -289,7 +301,7 @@ DDIA.registerDeepDive("ch6", {
             "Every record now has to be replicated to all 10 nodes",
           ],
           answer: 1,
-          explain: `Balance is perfect, but placement is no longer a function of the key, so every point lookup becomes a broadcast to all 10 nodes. Option C is the tempting one because hot spots are a real partitioning problem, but they come from skewed keys or skewed access patterns; random placement of distinct records spreads them almost perfectly evenly. Replication is an independent choice, so option D does not follow either.`,
+          explain: `Random placement balances the records, but the key doesn't tell you where a record went. So a lookup for one key has to ask all 10 nodes. Hot spots are real, but they come from uneven keys or access patterns. Randomly placed distinct records spread almost perfectly evenly. You can still choose whether and how to replicate them.`,
         },
       ],
     },
@@ -300,26 +312,28 @@ DDIA.registerDeepDive("ch6", {
       kicker: "Strategy 1",
       concepts: ["key-range-partitioning"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>If you often read nearby records together, it helps to store them together. Keep the keys in order and set the split points where the data is, but watch out for keys that send every new write to the same machine.</p>` },
         {
           type: "problem",
           title: "Equal slices, unequal load",
-          html: `<p>Once placement has to be a function of the key, the simplest function keeps keys in order: partition 1 takes keys from the start of the alphabet up to some boundary, partition 2 the next stretch, and so on. The naive version cuts the key space into equal-width slices (A–E, F–J, K–O, ...) and fails at once, because real keys are nowhere near uniform. Far more surnames start with S or M than with Q or X, so the S slice fills up while others stay nearly empty.</p>
-<p>A subtler failure survives even well-chosen boundaries. Keys that grow over time (timestamps, auto-increment IDs, time-ordered UUIDs) give every new write the largest key so far, and the largest key always lives in the last range. However many partitions you have, one of them takes every insert.</p>`,
+          html: `<p>The simplest way to pick a partition from the key is to keep the keys in order. Partition 1 takes keys from the start of the alphabet to a cutoff. Partition 2 takes the next stretch, and so on. You could cut equal-width slices (A–E, F–J, K–O, ...), but real keys aren't evenly spaced. Far more surnames start with S or M than with Q or X. The S slice fills up while others stay nearly empty.</p>
+<p>Even well-chosen boundaries can't fix keys that keep getting bigger. Think timestamps, auto-increment IDs or time-ordered UUIDs. Each new write gets the largest key so far, and that key always lives in the last range. However many partitions you have, one of them takes every insert.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Give each partition a <strong>contiguous range of keys</strong>, put the boundaries where the data actually is, and keep keys <strong>sorted</strong> inside each partition. Range scans then touch one or a few partitions. The price: any access pattern concentrated in one range, above all "now", becomes a hot spot.</p>`,
+          html: `<p>Give each partition a <strong>contiguous range of keys</strong>, a stretch with no gaps. Put the boundaries where the data is and keep the keys <strong>sorted</strong> inside. A range scan then touches one or a few partitions. But when traffic piles into one range, especially the range for "now", you get a hot spot.</p>`,
         },
         {
           type: "analogy",
           title: "Encyclopedia volumes",
-          html: `<p>A printed encyclopedia doesn't give each volume one letter. One volume might cover only <em>Sa–Sm</em> while another covers <em>U</em> through <em>Z</em>, because the publisher sets the boundaries so the volumes come out about equally thick. To look something up you read the spines and pull the one volume that must contain it; inside, entries are in order, so you can read a run of neighboring entries straight through. The spine labels are the partition boundaries.</p>`,
+          html: `<p>A printed encyclopedia doesn't give each volume one letter. One might cover only <em>Sa–Sm</em>, another <em>U</em> through <em>Z</em>. The publisher picks those boundaries so the volumes are about equally thick.</p>
+<p>To find an entry, read the spines and pull the one volume that must contain it. The entries inside are in order, so you can read neighboring entries straight through. The spine labels are the partition boundaries.</p>`,
         },
         {
           type: "text",
           html: `<h3>Boundaries follow the data</h3>
-<p>Each partition owns a contiguous range, from a minimum key up to (but not including) the next partition's minimum. The ranges don't need to be equally wide; they need to hold about the same amount of data, or better, the same amount of load. An administrator can choose the boundaries, or the database can choose them itself by splitting any range that grows too big (<a href="#/ch6/learn/rebalancing-strategies">dynamic partitioning</a>, covered with the rebalancing strategies).</p>
-<p>Routing is then simple. The routing metadata is just the sorted list of boundaries, so any component can binary-search it to find the partition for a key. A scan from <code>k1</code> to <code>k2</code> contacts only the partitions whose ranges overlap <code>[k1, k2]</code>: usually one, at most a few neighbors. Hold on to that property; it is exactly what hashing gives up in the next section.</p>`,
+<p>Each range starts at its own minimum key and stops just before the next partition's minimum. The ranges don't need to be equally wide. Aim for the same amount of data in each, or better yet, the same load. An administrator can choose the boundaries. Or the database can split ranges that grow too big, a method called <a href="#/ch6/learn/rebalancing-strategies">dynamic partitioning</a> that we'll revisit under rebalancing.</p>
+<p>To route a request, any component can binary-search the sorted list of boundaries for the key's partition. A scan from <code>k1</code> to <code>k2</code> contacts only the partitions that overlap <code>[k1, k2]</code>. That's usually one, or at most a few neighbors. Hashing gives up that property, as we'll see next.</p>`,
         },
         {
           type: "diagram",
@@ -423,16 +437,16 @@ DDIA.registerDeepDive("ch6", {
   </g>
   <g font-size="11" text-anchor="middle" style="fill: var(--viz-muted)"><text x="180" y="172">each partition holds about a fifth of the keys,</text><text x="180" y="188">so the boundaries are uneven</text></g>
 </svg>`,
-          caption: `Dense letters get narrow partitions and sparse ones get wide partitions: P1 covers three letters, P5 seven and a half. The boundaries are wherever the cumulative count crosses another fifth, even in the middle of S.`,
+          caption: `Common letters get narrow partitions, and rarer ones get wide ones. P1 covers three letters, while P5 covers seven and a half. Cut each time you've counted another fifth of the keys, even if the cut falls in the middle of S.`,
         },
         {
           type: "text",
           html: `<h3>Sorted inside, too</h3>
-<p>Within a partition, keys are kept in sorted order, in <a href="#/ch3/learn/sstables-and-lsm-trees">SSTables and LSM-trees</a> or in a <a href="#/ch3/learn/b-trees">B-tree</a> (Chapter 3). A range scan is therefore a sequential read through neighboring keys, not a pile of random lookups. That lets you treat the key as a <strong>concatenated index</strong>: key each sensor reading by <code>year-month-day-hour-minute-second</code>, and "every reading from March 2024" is one contiguous slice.</p>
+<p>The database keeps keys sorted within each partition. It can use <a href="#/ch3/learn/sstables-and-lsm-trees">SSTables and LSM-trees</a> or a <a href="#/ch3/learn/b-trees">B-tree</a> (Chapter 3). So a range scan is one sequential read through neighboring keys, not a pile of random lookups. That lets you treat the key as a <strong>concatenated index</strong>, an index built from parts in a set order. Use <code>year-month-day-hour-minute-second</code> for each sensor reading, and "every reading from March 2024" is one contiguous slice.</p>
 <h3>The moving hot spot</h3>
-<p>That same timestamp key is a trap. Suppose readings are range-partitioned by timestamp, one partition per day. Every sensor writes the current time, so all of today's writes land in today's partition while the partitions for earlier days receive nothing but occasional reads. At midnight the hot spot moves to a fresh partition, and it only ever moves forward: the newest range is permanently hot for writes, and older ranges go cold for good.</p>
-<p>Any key that grows over time behaves the same way when it leads the key in a range-partitioned store: <strong>auto-increment IDs</strong>, <strong>MongoDB ObjectIds</strong> (whose first 4 bytes are a timestamp), <strong>Snowflake-style IDs</strong>, and <strong>UUIDv7</strong> or <strong>ULIDs</strong>, which are time-ordered by design. In a single-node B-tree that ordering is a feature, since inserts append neatly at the right-hand edge. In a range-partitioned cluster it aims every insert at one machine.</p>
-<p>The fix is to lead with something other than time. Prefix the key with the sensor name, so it becomes <code>(sensor, timestamp)</code>, and partition by sensor first. Writes from many sensors now spread across partitions, and "sensor 7, last 2 hours" is still a single contiguous scan. The cost moves to a different query: "all sensors, 10:00 to 11:00" now needs one range scan per sensor.</p>`,
+<p>That same timestamp key is a trap. Suppose you split readings into ranges by timestamp, one partition per day. Every sensor writes the current time, so today's partition takes all the writes. Older partitions get only occasional reads. At midnight the hot spot moves to a fresh partition. It only moves forward: the newest range always takes the writes, and older ranges go cold for good.</p>
+<p>Any leading key part that grows over time causes this in a range-partitioned store. Think auto-increment IDs, Snowflake-style IDs, and MongoDB ObjectIds, whose first 4 bytes are a timestamp. UUIDv7 and ULIDs are time-ordered by design. That order is handy in a single-node B-tree: inserts go neatly at the right-hand edge. In a range-partitioned cluster, it aims every insert at one machine.</p>
+<p>The fix is to start the key with something other than time. Prefix it with the sensor name, so the key becomes <code>(sensor, timestamp)</code>, and partition by sensor first. Writes from many sensors spread out, and "sensor 7, last 2 hours" still takes one contiguous scan. The cost lands on a different query: "all sensors, 10:00 to 11:00" now takes one scan per sensor.</p>`,
         },
         {
           type: "diagram",
@@ -507,13 +521,15 @@ DDIA.registerDeepDive("ch6", {
   <g font-size="12" text-anchor="middle"><text x="48" y="264">S1–S2: 25%</text><text x="135" y="264">S3–S4: 25%</text><text x="222" y="264">S5–S6: 25%</text><text x="309" y="264">S7–S8: 25%</text></g>
   <g font-size="11" style="fill: var(--viz-muted)"><text x="8" y="300">cost: "all sensors, 10:00–11:00" now needs</text><text x="8" y="316">8 range scans, one per sensor</text></g>
 </svg>`,
-          caption: `With time first, eight sensors share one hot partition and the other three do nothing. With the sensor first, writes spread by sensor and each sensor's readings stay sorted by time, so "sensor 3, last 2 hours" is still one scan. What you lose is the cheap cross-sensor time query.`,
+          caption: `With time first, eight sensors write to one hot partition and the other three sit idle. Put the sensor first and writes spread out, but each sensor's readings stay in time order. The query "sensor 3, last 2 hours" still takes one scan. A time query across all sensors is no longer cheap.`,
         },
         {
           type: "text",
           html: `<h3>Shaping keys on purpose</h3>
-<p>Range partitioning rewards deliberate key design. The Bigtable paper stores web pages under <strong>reversed hostnames</strong> (<code>com.cnn.www</code>), so every page of one domain sits in a contiguous run of rows and a whole site can be read in one scan. Spanner, which also partitions by key range, recommends <strong>bit-reversed sequences</strong> (consecutive values with their bits reversed, so they land far apart) or random <strong>UUIDv4</strong> keys when nothing needs to be read in key order: it gives up ordering on purpose to spread inserts. OpenTSDB, a time-series database built on HBase, begins each row key with the metric's ID and only then the timestamp, so different metrics write to different regions instead of all piling onto the newest one; later versions added optional salting.</p>
-<p>Systems that partition by key range include Bigtable and its open-source counterpart HBase, RethinkDB, MongoDB's ranged sharding (its only option before version 2.4), and the distributed SQL family: Spanner, CockroachDB, and TiKV underneath TiDB.</p>`,
+<p>The Bigtable paper stores web pages under <strong>reversed hostnames</strong> like <code>com.cnn.www</code>. Pages from one domain sit next to each other, so one scan can read the whole site.</p>
+<p>Spanner also partitions by key range. If you don't need to read in key order, it recommends <strong>bit-reversed sequences</strong> or random <strong>UUIDv4</strong> keys. Reverse the bits of consecutive values and they land far apart. Either way, you give up the original order to spread inserts.</p>
+<p>OpenTSDB, a time-series database built on HBase, puts the metric ID before the timestamp in each row key. Different metrics then write to different regions instead of piling into the newest one. Later versions added optional salting, which puts a small prefix in front of the key to spread writes.</p>
+<p>Bigtable and its open-source counterpart HBase both partition by key range, as does RethinkDB. Ranged sharding was MongoDB's only option before version 2.4. In distributed SQL, you'll see key ranges in Spanner, CockroachDB and TiKV, the store underneath TiDB.</p>`,
         },
         {
           type: "compare",
@@ -522,17 +538,17 @@ DDIA.registerDeepDive("ch6", {
             {
               title: "Timestamp first",
               tone: "bad",
-              html: `<strong>Cheap:</strong> "everything between 10:00 and 11:00", one contiguous slice.<br><strong>Expensive:</strong> every single write, because all of them hit the newest partition. Hot spot guaranteed.`,
+              html: `<strong>Cheap:</strong> "everything between 10:00 and 11:00" takes one scan.<br><strong>Expensive:</strong> writes all hit the newest partition. There's always a hot spot.`,
             },
             {
               title: "Sensor, then timestamp",
               tone: "ok",
-              html: `<strong>Cheap:</strong> "sensor 7, last 2 hours" (one scan), and writes spread across sensors.<br><strong>Expensive:</strong> "all sensors, 10:00–11:00", which needs one scan per sensor. A sensor far busier than the rest is still a hot spot.`,
+              html: `<strong>Cheap:</strong> "sensor 7, last 2 hours" takes one scan, and writes spread across sensors.<br><strong>Expensive:</strong> "all sensors, 10:00–11:00" needs one scan per sensor. One very busy sensor can still create a hot spot.`,
             },
             {
               title: "Bit-reversed or random (UUIDv4)",
               tone: "warn",
-              html: `<strong>Cheap:</strong> inserts, spread almost perfectly.<br><strong>Expensive:</strong> any scan in time order, since ordering is gone. This is effectively hashing, the next section's strategy.`,
+              html: `<strong>Cheap:</strong> inserts spread almost perfectly.<br><strong>Expensive:</strong> scans in time order, because the keys no longer follow that order. That's effectively hashing, the next section's strategy.`,
             },
           ],
         },
@@ -543,39 +559,40 @@ DDIA.registerDeepDive("ch6", {
               org: "Google Bigtable",
               year: "2006",
               tag: "tablets",
-              html: `Rows are kept in lexicographic order by row key and split dynamically into row ranges called <strong>tablets</strong>, roughly 100–200 MB each by default. The paper's Webtable example stores pages under reversed hostnames (<code>com.cnn.www</code>) so that pages from one domain are contiguous.`,
+              html: `Bigtable sorts rows by key in lexicographic (dictionary) order. It splits rows as needed into ranges called <strong>tablets</strong>, roughly 100–200 MB each by default. In the paper's Webtable example, reversed hostnames like <code>com.cnn.www</code> keep pages from one domain next to each other.`,
             },
             {
               org: "Google Cloud Spanner",
               tag: "schema docs",
-              html: `Spanner distributes data by key range, so a monotonically increasing first key column (a timestamp or sequence) sends every insert to one server. Its schema-design guidance recommends UUIDv4, bit-reversed sequences, hashing the value into a leading key part, or reordering the key columns. Indexes are tables too, so indexing a timestamp column can create the same hot spot.`,
+              html: `Spanner splits data by key range. If the first key column keeps increasing, like a timestamp or sequence, every insert goes to one server. The schema docs suggest UUIDv4, bit-reversed sequences, putting a hash of the value first, or reordering the key columns. Indexes are tables too, so indexing a timestamp can create the same hot spot.`,
             },
             {
               org: "Apache HBase",
               tag: "hotspotting",
-              html: `Regions are contiguous row-key ranges. The HBase Reference Guide warns that monotonically increasing row keys, typical of time series, make all writes hit one region ("hotspotting"), and suggests salting, hashing or reversing the key.`,
+              html: `Regions are contiguous row-key ranges. The HBase Reference Guide warns that increasing row keys, common in time series, send all writes to one region. It calls this "hotspotting" and suggests salting, hashing or reversing the key.`,
             },
             {
               org: "MongoDB",
               tag: "ranged sharding",
-              html: `Range-based sharding was the only option before version 2.4. MongoDB's documentation warns that a monotonically increasing shard key, such as an ObjectId or a timestamp, routes every insert to the chunk holding the maximum key, and therefore to a single shard.`,
+              html: `Range-based sharding was the only option before version 2.4. MongoDB's docs warn about shard keys that keep increasing, such as an ObjectId or a timestamp. Every insert goes to the chunk with the largest key, so a single shard gets them all.`,
             },
           ],
         },
         {
           type: "callout",
           tone: "mistake",
-          title: "Key ranges are not \"the bad one\"",
-          html: `<p>It's tempting to file key-range partitioning as the naive option and hashing as the fix. Key ranges are the right choice whenever range scans matter and access is spread across the key space, which is exactly why Bigtable, HBase, Spanner and CockroachDB use them. They become dangerous only when access concentrates in one range, and the cure is usually a better key, not a different partitioner.</p>`,
+          title: "When key ranges work well",
+          html: `<p>It's tempting to treat key ranges as the naive choice and hashing as the fix. But when range scans matter and access is spread out, key ranges are the right choice. That's why Bigtable, HBase, Spanner and CockroachDB use them. They become dangerous only when traffic piles into one range. In that case, changing the key usually beats changing how you partition.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Design a metrics, IoT or logging store" almost always has a timestamp in it, and interviewers want you to spot the monotonic-key hot spot before they point it out. A strong answer: don't lead the key with time; lead with the entity the main queries are scoped to (device, tenant, metric), then time, so a per-entity time range stays one contiguous scan. Then name what is left over: cross-entity time queries fan out to every partition, one very busy device can still be hot, and an entity's data grows forever unless you add a time bucket to the key.</p>`,
+          html: `<p>Design prompts about metrics, IoT or logs almost always involve timestamps. Interviewers want you to spot, before they point it out, that an ever-increasing key sends all the writes to one place.</p>
+<p>A good answer goes like this. Don't start the key with time. Start it with what your main queries target, such as a device, tenant or metric. Put time second, so a time range for one entity still takes one contiguous scan. Then name what's left over. Cross-entity time queries have to ask every partition. One very busy device can still create a hot spot. And an entity's data keeps growing in one place unless you add a time bucket to the key.</p>`,
         },
         {
           type: "quiz",
-          q: "A metrics store is key-range partitioned by reading timestamp across 12 nodes, one calendar month per node. What does the load look like on an ordinary day?",
+          q: "A metrics store splits readings by timestamp across 12 nodes, one calendar month per node. Where does the load go on an ordinary day?",
           options: [
             "Even, because every node covers the same length of time",
             "Every write goes to the current month's node, while the other 11 serve only reads of older data",
@@ -583,7 +600,7 @@ DDIA.registerDeepDive("ch6", {
             "The database automatically splits the current month across all 12 nodes",
           ],
           answer: 1,
-          explain: `Equal-sized time ranges do not mean equal load: new readings always carry the newest timestamp, so they all land in one range. Option A is the tempting one, but "same length of time" describes the data at rest, not where today's writes go. A "last 7 days" query is actually cheap here (one or two nodes). Dynamic splitting could split the hot month, but the newest keys would still all land in the newest piece.`,
+          explain: `Each month gets the same span of time, but new timestamps all fall in the current month. A "last 7 days" query is cheap here: it asks just one or two nodes. Even if the database splits the hot month, the newest keys all land in the newest piece.`,
         },
       ],
     },
@@ -594,21 +611,22 @@ DDIA.registerDeepDive("ch6", {
       kicker: "Strategy 2",
       concepts: ["hash-based-partitioning", "compound-partition-key", "data-colocation"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>Keys that look alike can send too much work to one machine. Turn each key into a number that spreads the work out, or do that to just the first part of the key to keep related records together.</p>` },
         {
           type: "problem",
-          title: "Spreading any key pattern, with no tuning",
-          html: `<p>Key ranges need boundaries that match the data, and they still melt under sequential or clustered keys. What engineers wanted was a placement function that spreads <em>any</em> key pattern evenly, whether sequential IDs, timestamps or ten thousand users whose names begin with "Mc", with no tuning at all. A hash function does exactly that: inputs that look almost identical produce outputs that look unrelated.</p>
-<p>The naive implementation calls the language's built-in hash, and that is a trap. Java's <code>Object.hashCode()</code> is identity-based unless a class overrides it, Ruby's <code>Object#hash</code> can differ between processes, and Python has randomized <code>str</code> hashes per process since version 3.3. Two app servers would compute different homes for <code>"user:42"</code>, so one writes it where the other never looks.</p>`,
+          title: "How to spread similar keys without tuning",
+          html: `<p>Key ranges need boundaries that match the data, and sequential or clustered keys can still overwhelm a range. Think sequential IDs, timestamps or ten thousand users whose names start with "Mc". We want to spread <em>any</em> pattern like that evenly without tuning. A hash function does this by turning almost identical inputs into numbers that look unrelated.</p>
+<p>Don't reach for the language's built-in hash. Java's <code>Object.hashCode()</code> uses object identity unless a class overrides it. Ruby's <code>Object#hash</code> can differ between processes. Python has randomized <code>str</code> hashes in each process since version 3.3. Two app servers can disagree about where <code>"user:42"</code> belongs, so one writes it where the other never looks.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Pass the key through a <strong>stable, well-mixing hash</strong> and give each partition a <strong>range of hash values</strong>. Similar keys scatter uniformly, but so do the records a range query wanted to read together, unless you hash only part of the key (a <strong>compound key</strong>).</p>`,
+          html: `<p>Put the key through a <strong>stable, well-mixing hash</strong>, then give each partition a <strong>range of hash values</strong>. This spreads similar keys evenly. It also scatters records a range query might want to read together. With a <strong>compound key</strong>, a key made of several parts, you can hash one part and keep the rest in order.</p>`,
         },
         {
           type: "text",
           html: `<h3>What the hash has to do</h3>
-<p>A partitioning hash has two jobs. It must <strong>spread</strong> keys uniformly, so that sequential or similar keys land far apart. And it must be <strong>stable</strong>: the same key gives the same hash in every process, on every machine, in every language and every library version, for as long as the data exists. It does not need to be cryptographically strong, because nobody is trying to reverse it.</p>
-<p>Real systems use simple, well-known functions. Cassandra's older RandomPartitioner and MongoDB's hashed sharding use MD5. Cassandra's default since version 1.2, the Murmur3Partitioner, uses MurmurHash3 and produces tokens from -2<sup>63</sup> to 2<sup>63</sup>-1. Voldemort uses Fowler-Noll-Vo, and Redis Cluster uses CRC16.</p>`,
+<p>A partitioning hash has two jobs. It must <strong>spread</strong> keys uniformly, so sequential or similar keys land far apart. And it must be <strong>stable</strong>: the same key gives the same hash for as long as the data exists. It has to match across processes, machines, languages and library versions. It doesn't need to be cryptographically strong because nobody is trying to reverse it.</p>
+<p>Real systems use simple, well-known functions. Cassandra's older RandomPartitioner and MongoDB's hashed sharding use MD5. Since version 1.2, Cassandra's default has been Murmur3Partitioner. It uses MurmurHash3 to produce tokens from -2<sup>63</sup> to 2<sup>63</sup>-1. Voldemort uses Fowler-Noll-Vo, and Redis Cluster uses CRC16.</p>`,
         },
         {
           type: "code",
@@ -632,9 +650,9 @@ def partition_for(key: str) -> int:
         {
           type: "text",
           html: `<h3>Ranges of hash values</h3>
-<p>Each partition now owns a <strong>range of hash values</strong> instead of a range of keys. With a 32-bit hash and 4 partitions, P0 owns hashes 0 to 2<sup>30</sup>-1, P1 the next quarter, and so on; a key goes to whichever partition's range contains its hash. The boundaries can be evenly spaced, as here, or chosen pseudo-randomly.</p>
-<p>Notice what this is <em>not</em>: it is not <code>hash(key) mod number_of_nodes</code>. Taking the hash modulo a <em>fixed</em> number of partitions is fine (Redis Cluster computes CRC16 of the key mod 16,384 hash slots, and 16,384 never changes), but taking it modulo the number of nodes reshuffles almost every key whenever a node is added, as <a href="#/ch6/learn/rebalancing">rebalancing</a> shows.</p>
-<p>Pseudo-randomly chosen boundaries are sometimes called <strong>consistent hashing</strong>, a term from Karger and colleagues' 1997 work on distributing web caches. The book argues that the name is confusing for databases and prefers plain <em>hash partitioning</em>. The "consistent" has nothing to do with replica consistency or the C in ACID; it refers to most keys staying where they are when the set of nodes changes.</p>`,
+<p>Each partition now owns a <strong>range of hash values</strong> instead of a range of keys. With a 32-bit hash and 4 partitions, P0 owns hashes 0 to 2<sup>30</sup>-1. P1 gets the next quarter, and so on. A key goes to the partition whose range contains its hash. You can space the boundaries evenly, as here, or pick them pseudo-randomly.</p>
+<p>Don't use <code>hash(key) mod number_of_nodes</code>. Adding a node would reshuffle almost every key, as <a href="#/ch6/learn/rebalancing">rebalancing</a> shows. Taking the hash modulo a <em>fixed</em> partition count is fine. Redis Cluster takes CRC16 of the key mod 16,384 hash slots. That number never changes.</p>
+<p>You'll sometimes hear <strong>consistent hashing</strong> for pseudo-randomly chosen boundaries. The term comes from Karger and colleagues' 1997 work on distributing web caches. The book prefers <em>hash partitioning</em> because the other name is confusing for databases. "Consistent" means most keys stay put when the set of nodes changes. It has nothing to do with replicas agreeing or the C in ACID.</p>`,
         },
         {
           type: "diagram",
@@ -674,25 +692,27 @@ def partition_for(key: str) -> int:
   <g font-size="12" font-weight="600" text-anchor="middle"><text x="52.5" y="119">P0</text><text x="137.5" y="119">P1</text><text x="222.5" y="119">P2</text><text x="307.5" y="119">P3</text></g>
   <g font-size="11" style="fill: var(--viz-muted)"><text x="10" y="146">0</text><text x="95" y="146" text-anchor="middle">2³⁰</text><text x="180" y="146" text-anchor="middle">2³¹</text><text x="265" y="146" text-anchor="middle">3 × 2³⁰</text><text x="350" y="146" text-anchor="end">2³²</text></g>
 </svg>`,
-          caption: `Three readings one second apart land in three different partitions (hash values illustrative). That is ideal for spreading writes and fatal for "S1 from 10:00:01 to 10:00:03", which can no longer go to one place.`,
+          caption: `Three readings one second apart land in three different partitions. The hash values are made up. That spreads the writes, but "S1 from 10:00:01 to 10:00:03" can no longer go to one place.`,
         },
         {
           type: "text",
           html: `<h3>The price: order is gone</h3>
-<p>A good hash scatters neighboring keys on purpose, so a range query on the key can no longer be sent to one partition. MongoDB's hashed sharding sends such range queries to every shard, and Riak, Couchbase and Voldemort don't support range queries on the primary key at all. You traded a write hot spot for a <strong>scatter-gather</strong> read.</p>
-<p>The visualization below puts the two strategies side by side, plus a third. Eight sensors each write one reading a minute, keyed by (sensor, time), into four partitions. You choose how keys map to partitions, drag the clock, and fire two queries: one sensor's last 2 hours, and all sensors for one hour.</p>`,
+<p>A good hash scatters neighboring keys on purpose. You can no longer send a range query on the key to one partition. MongoDB's hashed sharding sends it to every shard. Riak, Couchbase and Voldemort don't support range queries on the primary key at all. You traded a write hot spot for a <strong>scatter-gather</strong> read.</p>
+<p>Compare three layouts below. Eight sensors each write one reading a minute, keyed by (sensor, time), into four partitions. Pick how keys map to partitions and drag the clock. Then run two queries: one sensor for the last 2 hours, and all sensors for one hour.</p>`,
         },
         {
           type: "viz",
           id: "ch6/range-vs-hash",
-          title: "Range vs hash partitioning",
-          caption: `Try the opening scene first: under <em>Time range</em> (four 6-hour ranges, as in the opening story), every write for today's 14:xx lands in P2 on node C, the story's overloaded third node. Drag the Clock and the hot spot moves with it. Switch to <em>Hash of key</em>: the bars even out, but <em>Query: S3, last 2 h</em> now asks all four partitions. Then pick <em>Sensor, then time</em> and run both queries. Notice that the per-sensor query becomes a single scan, while the all-sensors query needs eight. Finally turn on <em>S3 is 10x busier</em>: a key prefix spreads load only when traffic is spread evenly across its values.`,
+          title: "Range versus hash partitioning",
+          caption: `Start with <em>Time range</em>, the four 6-hour ranges from the opening story. At 14:xx today, every write lands in P2 on node C, the overloaded third node. Drag the Clock and watch the hot spot move. Switch to <em>Hash of key</em>. The bars even out, but <em>Query: S3, last 2 h</em> asks all four partitions. Pick <em>Sensor, then time</em> and run both queries. The per-sensor query takes one scan, while the all-sensors query needs eight. Now turn on <em>S3 is 10x busier</em>. A key prefix only spreads load evenly if its values get even traffic.`,
         },
         {
           type: "text",
-          html: `<p>Under <em>Time range</em> the first frame already shows the failure: one partition takes 100% of writes, and the clock only moves the fire. <em>Hash of key</em> fixes the writes, but S3's rows are now interleaved with everyone else's in every partition, so even a two-hour query for one sensor is a four-way scatter-gather. <em>Sensor, then time</em> gives you both properties for per-sensor queries: writes spread over sensors, and S3's readings are one sorted run inside one partition. Its weaknesses show twice. A busy sensor makes its partition hot, and the cross-sensor time query needs one scan per sensor.</p>
+          html: `<p>Under <em>Time range</em>, one partition takes 100% of writes. Moving the clock moves the hot spot. <em>Hash of key</em> spreads those writes, but now S3's rows are mixed with other sensors' rows in every partition. Even a two-hour query for one sensor needs a four-way scatter-gather.</p>
+<p><em>Sensor, then time</em> spreads writes across sensors and keeps S3's readings together in order in one partition. But a busy sensor can still make its partition hot. A time query across all sensors needs one scan per sensor.</p>
 <h3>Compound keys: hash the entity, sort within it</h3>
-<p>That third shape is so useful that several databases build it in. Cassandra's <strong>compound primary key</strong> hashes only the first part, the <strong>partition key</strong>, to decide where data lives; the remaining columns, the <strong>clustering columns</strong>, set the sort order of rows within that partition's SSTables. With <code>PRIMARY KEY ((user_id), posted_at)</code>, all of user 42's posts sit together, sorted by time, so "user 42's posts in March" is one partition and one contiguous slice, while different users still spread evenly across the cluster.</p>`,
+<p>Several databases build in that third layout. Cassandra hashes only the first part of its <strong>compound primary key</strong> to choose a partition. That's the <strong>partition key</strong>. The other columns, called <strong>clustering columns</strong>, sort the rows inside that partition's SSTables.</p>
+<p>With <code>PRIMARY KEY ((user_id), posted_at)</code>, all of user 42's posts sit together in time order. "User 42's posts in March" takes one contiguous scan in one partition. Different users still spread evenly across the cluster.</p>`,
         },
         {
           type: "diagram",
@@ -768,29 +788,32 @@ def partition_for(key: str) -> int:
   <text x="188" y="300" font-size="12">one contiguous scan:</text>
   <text x="188" y="316" font-size="12">user 42, March</text>
 </svg>`,
-          caption: `Only the partition key is hashed, so it alone picks the partition; the clustering column orders rows inside it. User 42's March posts form one contiguous slice, even though partition 7 also holds many other users.`,
+          caption: `The hash of the partition key picks the partition. The clustering column orders the rows inside it. User 42's March posts sit together, even though partition 7 holds many other users too.`,
         },
         {
           type: "text",
-          html: `<p>The pattern recurs everywhere. DynamoDB has a <strong>partition key</strong> plus an optional <strong>sort key</strong>. A Bigtable or HBase row key such as <code>user42#reversed_timestamp</code> keeps one user's rows together, newest first. Redis Cluster's <strong>hash tags</strong> hash only the part of a key between braces, so <code>{user42}.cart</code> and <code>{user42}.profile</code> share a slot. The design rule: make the <strong>partition key</strong> the entity your most important queries are scoped to, and the <strong>sort key</strong> the order you read in.</p>
+          html: `<p>DynamoDB has a <strong>partition key</strong> and an optional <strong>sort key</strong>. In Bigtable or HBase, a row key like <code>user42#reversed_timestamp</code> keeps one user's rows together, newest first. Redis Cluster's <strong>hash tags</strong> hash only the part between braces. That puts <code>{user42}.cart</code> and <code>{user42}.profile</code> in the same slot.</p>
+<p>Pick the partition key based on what your most important queries target. Pick the sort key based on the order those queries read in.</p>
 <h3>Co-location: keep together what you use together</h3>
-<p>The same thinking extends across tables. If every table that belongs to a tenant starts its key with <code>tenant_id</code>, one tenant's orders, invoices and users share a partition, so joins and transactions within a tenant stay on one machine. Spanner's <strong>interleaved tables</strong> store child rows inside their parent row's key range; Citus <strong>co-locates</strong> tables distributed by the same column; Figma groups tables that share a shard key into "colos". Whatever cannot be co-located pays later, in scatter-gather reads, global indexes or cross-partition transactions (Chapter 7, and two-phase commit in Chapter 9).</p>
-<h3>Keeping each entity's partition bounded</h3>
-<p>Per-entity partitions have one catch: an entity can grow forever. A busy chat channel accumulates years of messages in one partition, which eventually gets too big to read, compact or repair comfortably. The standard fix is a <strong>time bucket</strong> in the partition key. Discord partitioned messages by <code>(channel_id, bucket)</code>, where a bucket is a fixed 10-day window: reading recent messages touches one or two buckets, and old buckets stop growing.</p>
-<p>And there is one thing hashing can never do: spread a single key. Identical keys produce identical hashes, so every request for one celebrity's counter still lands on one partition. The next section takes that on.</p>`,
+<p>The same idea works across tables. Start each tenant table's key with <code>tenant_id</code> so a tenant's orders, invoices and users share a partition. Joins and transactions within that tenant can then stay on one machine.</p>
+<p>Spanner's <strong>interleaved tables</strong> store child rows inside the parent row's key range. Citus <strong>co-locates</strong> tables that it distributes by the same column. Figma groups tables that share a shard key into "colos".</p>
+<p>Data you can't keep together costs you later, in scatter-gather reads, global indexes or cross-partition transactions. See Chapter 7 for transactions and Chapter 9 for two-phase commit.</p>
+<h3>How to keep a partition from growing forever</h3>
+<p>A busy chat channel can pile years of messages into one partition. Eventually it's too big to read, compact or repair comfortably. The usual fix is a <strong>time bucket</strong>, a fixed time window in the partition key. Discord used <code>(channel_id, bucket)</code> with a fixed 10-day window. Recent messages take one or two buckets to read, and old buckets stop growing.</p>
+<p>Hashing can't spread a single key. Identical keys produce identical hashes, so every request for one celebrity's counter still lands on one partition. The next section takes that on.</p>`,
         },
         {
           type: "table",
           title: "Three ways to map keys to partitions",
           headers: ["", "Key range", "Hash of the whole key", "Compound key (hash entity, sort within)"],
           rows: [
-            ["Sequential or time-ordered keys", "All writes hit the newest range", "Spread evenly", "Spread across entities, if the entities are similarly busy"],
-            ["Range scan over the key", "One or a few partitions", "Every partition (scatter-gather)", "Within one entity: one partition. Across entities: every partition"],
-            ["Choosing boundaries", "Must follow the data (by hand or by automatic splits)", "Even hash ranges, no tuning", "Even hash ranges over the partition key"],
+            ["Sequential or time-ordered keys", "All writes hit the newest range", "Writes spread evenly", "Writes spread if the entities are about equally busy"],
+            ["Range scan over the key", "One or a few partitions", "Every partition (scatter-gather)", "One entity: ask one partition. Across entities: ask every partition"],
+            ["Choosing boundaries", "Follow the data: set boundaries by hand or split automatically", "Even hash ranges, no tuning", "Even ranges of partition-key hashes"],
             ["One very hot key", "One partition", "One partition", "One partition"],
             ["Examples", "Bigtable, HBase, Spanner, CockroachDB, MongoDB ranged sharding", "MongoDB hashed sharding, Redis Cluster, Riak, Voldemort", "Cassandra, ScyllaDB, DynamoDB (partition key + sort key)"],
           ],
-          note: "The last-but-one row is the point of the next section: no mapping can split a single key.",
+          note: "Notice the hot-key row. None of these layouts can split a single key, which is what we'll tackle next.",
         },
         {
           type: "realworld",
@@ -798,23 +821,23 @@ def partition_for(key: str) -> int:
             {
               org: "Apache Cassandra",
               tag: "Murmur3 + clustering",
-              html: `Murmur3Partitioner has been the default since Cassandra 1.2 (the earlier RandomPartitioner used MD5). A CQL <code>PRIMARY KEY ((partition key), clustering columns...)</code> hashes only the partition key; rows within a partition are stored sorted by the clustering columns.`,
+              html: `Murmur3Partitioner has been the default since Cassandra 1.2. The earlier RandomPartitioner used MD5. With CQL's <code>PRIMARY KEY ((partition key), clustering columns...)</code>, Cassandra hashes only the partition key. The clustering columns set the row order within the partition.`,
             },
             {
               org: "Amazon DynamoDB",
               tag: "partition + sort key",
-              html: `The partition key's value is hashed to choose a storage partition. With a composite primary key, items that share a partition key are stored together, sorted by sort key, and a Query must give an exact partition key, optionally with a range condition on the sort key.`,
+              html: `DynamoDB hashes the partition key's value to pick a storage partition. With a composite primary key, items with the same partition key stay together in sort-key order. A Query needs an exact partition key and can also specify a range on the sort key.`,
             },
             {
               org: "Discord",
               year: "2017",
               tag: "time buckets",
-              html: `"How Discord Stores Billions of Messages": messages in Cassandra used the partition key <code>(channel_id, bucket)</code>, with the bucket a static 10-day window, and were clustered by a time-ordered Snowflake <code>message_id</code>. Reading a channel's recent messages hits one partition in order, and no partition grows without bound.`,
+              html: `In "How Discord Stores Billions of Messages", Discord used <code>(channel_id, bucket)</code> in Cassandra, with a fixed 10-day bucket. It sorted messages by a time-ordered Snowflake <code>message_id</code>. Reading a channel's recent messages scans one partition in order. No partition grows forever.`,
             },
             {
               org: "Redis Cluster",
               tag: "hash slots + tags",
-              html: `The keyspace is split into 16,384 <strong>hash slots</strong>: slot = CRC16(key) mod 16384. A hash tag such as <code>{user42}.cart</code> and <code>{user42}.profile</code> hashes only the text between the first <code>{</code> and the next <code>}</code> (provided it is non-empty), forcing related keys into the same slot so multi-key operations work.`,
+              html: `Redis Cluster divides the keyspace into 16,384 <strong>hash slots</strong>: slot = CRC16(key) mod 16384. With a hash tag, it hashes only the non-empty text between the first <code>{</code> and the next <code>}</code>. So <code>{user42}.cart</code> and <code>{user42}.profile</code> share a slot, and multi-key operations on them work.`,
             },
           ],
         },
@@ -822,16 +845,19 @@ def partition_for(key: str) -> int:
           type: "callout",
           tone: "mistake",
           title: "\"We hash the key, so we can't have hot spots\"",
-          html: `<p>Hashing spreads <em>distinct</em> keys evenly. It does nothing for a single key that receives a huge share of the traffic, and nothing for one entity under a compound key that is far bigger or busier than the rest. A second confusion often rides along: "consistent hashing" is a placement technique. It gives no guarantee about replicas agreeing or transactions keeping invariants, and on its own it doesn't even guarantee even load, as <a href="#/ch6/learn/rebalancing">rebalancing</a> shows.</p>`,
+          html: `<p>Hashing spreads <em>distinct</em> keys evenly. It can't help when one key gets a huge share of the traffic. With a compound key, the same goes for one entity that's far bigger or busier than the rest.</p>
+<p>"Consistent hashing" tells you where to put records. It can't promise that replicas agree or that transactions preserve the rules your data should obey. On its own, it can't even promise even load, as <a href="#/ch6/learn/rebalancing">rebalancing</a> shows.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>Almost every design interview asks you to pick a partition key, and the strongest answers derive it rather than assert it. List the top two or three queries. Make the partition key the entity they are scoped to (user, tenant, channel, device) and the sort key the order they read in. Then check three things out loud: <strong>cardinality and balance</strong> (many distinct values, no single dominant one), <strong>growth</strong> (does one entity's partition grow forever? add a time bucket), and <strong>what becomes scatter-gather</strong> (the queries that don't include the partition key). Mention that you'd hash the partition key unless you need range scans across entities.</p>`,
+          html: `<p>Almost every design interview asks you to pick a partition key. Interviewers want to hear how you got there.</p>
+<p>A good answer goes like this: list the top two or three queries. Use the entity they target, such as a user, tenant, channel or device, as the partition key. Use the order they read in as the sort key.</p>
+<p>Then check three things out loud. First, <strong>cardinality and balance</strong>: are there many distinct values, with no single one dominating? Second, <strong>growth</strong>: add a time bucket if one entity's partition would grow forever. Third, <strong>what becomes scatter-gather</strong>: any query missing the partition key. Mention that you'd hash the partition key unless you need range scans across entities.</p>`,
         },
         {
           type: "quiz",
-          q: "A Cassandra table has PRIMARY KEY ((user_id), posted_at). Which query is served from a single partition with one contiguous scan?",
+          q: "A Cassandra table has PRIMARY KEY ((user_id), posted_at). Which query can read one stretch of rows in one partition?",
           options: [
             "All posts made in March by any user",
             "Users whose user_id is between 1000 and 2000",
@@ -839,7 +865,7 @@ def partition_for(key: str) -> int:
             "The 10 newest posts across all users",
           ],
           answer: 2,
-          explain: `Only user_id is hashed, so user 42's rows share one partition, sorted by posted_at, and a date range for that user is one contiguous slice. Option A is tempting because posted_at is sorted, but only within each user's partition: "March, any user" has to visit every partition. Option B asks for a range of the hashed column, which hashing scattered, and option D spans all users.`,
+          explain: `Only user_id is hashed, so user 42's rows share one partition. They're sorted by posted_at, so a date range for that user takes one scan. A date range for all users has to visit every partition because that sort order is local to each user. A range of user IDs is scattered by the hash. The 10 newest posts across all users also span partitions.`,
         },
       ],
     },
@@ -850,66 +876,72 @@ def partition_for(key: str) -> int:
       kicker: "Skew",
       concepts: ["hot-spot", "key-salting"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>When everyone likes the same post, one machine can drown in writes while the others have room to spare. Split the count across several keys, or collect likes in the app and send fewer updates.</p>` },
         {
           type: "problem",
-          title: "One key, one partition, no escape",
-          html: `<p>Even a perfect hash sends every request for the same key to the same partition. A celebrity's new post, a viral video's view counter, a flash-sale product or one enormous tenant can pour tens of thousands of requests per second onto a single key, and therefore onto a single partition, while the cluster-wide average looks perfectly healthy.</p>
-<p>Adding nodes does nothing, because one key never spans two partitions. Most databases of the book's era couldn't compensate automatically, so the overloaded partition throttled or slowed down every other key unlucky enough to share it. Hashing fixed skew in the <em>keys</em>; this is skew in the <em>access pattern</em>, and the partitioner cannot see it.</p>`,
+          title: "One busy key can overload a partition",
+          html: `<p>Even a perfect hash sends every request for the same key to the same partition. Think of a celebrity's new post, a viral video's view counter, a flash-sale product or one enormous tenant. A single key can get tens of thousands of requests per second. One partition takes them all, while the cluster-wide average looks fine.</p>
+<p>Adding nodes does nothing because one key never spans two partitions. Most databases of the book's era couldn't compensate automatically. The overloaded partition throttled or slowed requests for every other key that shared it. Hashing spreads uneven <em>keys</em>. Here it's the <em>access pattern</em> that's uneven, and the partitioner can't see it.</p>`,
         },
         {
           type: "idea",
-          html: `<p>A partitioner can only spread <strong>distinct keys</strong>. So the application has to turn one hot key into many keys, or many writes into fewer, and it pays for that on every read.</p>`,
+          html: `<p>A partitioner can only spread <strong>distinct keys</strong>. The app has to turn one hot key into many keys, or many writes into fewer. Either way, there's a cost when you read.</p>`,
         },
         {
           type: "text",
           html: `<h3>Where hot keys come from</h3>
 <ul>
-<li><strong>Celebrities.</strong> The book's example is a social-media account with millions of followers: when it does something, a storm of writes hits one key, such as the user's ID or the ID of the post everyone is reacting to.</li>
+<li><strong>Celebrities.</strong> The book uses a social-media account with millions of followers. When it does something, writes pour in for one key, like the user's ID or the ID of the post everyone's reacting to.</li>
 <li><strong>Counters.</strong> Likes, views, the stock level of a flash-sale item: every increment writes the same key.</li>
-<li><strong>Time as the whole partition key.</strong> Partition by today's date and today's partition is hot even under hashing, because "today" is a single value.</li>
+<li><strong>Time as the whole partition key.</strong> Partition by date and today's partition stays hot even with hashing. "Today" is still one value.</li>
 <li><strong>Giant tenants.</strong> In a multi-tenant system keyed by tenant ID, one customer can be bigger than the next thousand combined.</li>
 </ul>
 <h3>Salting: split one key into many</h3>
-<p>The book's technique is to add a small random number to the hot key. With a two-digit suffix (00 to 99), writes for <code>post:42</code> become writes to <code>post:42#00</code> through <code>post:42#99</code>: up to 100 different keys that hash to different partitions. This is usually called <strong>salting</strong> or <strong>write sharding</strong>.</p>
-<p>The bill arrives on reads. To count post 42's likes you must now read all 100 sub-keys and add them up: 100 requests, a merge, and a latency set by the slowest partition you touched (tail latency amplification, Chapter 1). So salt only the few keys that are actually hot. That takes bookkeeping: a registry of which keys are split and how many ways, and a careful way to move a key between split and unsplit without losing writes in flight.</p>
-<p>The suffix can be <strong>random</strong>, which spreads writes as widely as possible but forces every read to ask all k sub-keys. Or it can be <strong>calculated</strong>, for example <code>hash(order_id) mod k</code> appended to a hot date key: writes still spread over k sub-keys, but a read for one specific order knows exactly which sub-key holds it.</p>
-<p>In the sandbox below there are 8 partitions, each able to absorb 1,000 writes per second, the same figure as DynamoDB's documented per-partition write limit. Ordinary traffic fills each one to 50%. Then a viral post's like counter, <code>post:42</code>, starts taking 2,500 writes per second.</p>`,
+<p>The book adds a small random number to the hot key. With a two-digit suffix (00 to 99), writes for <code>post:42</code> go to <code>post:42#00</code> through <code>post:42#99</code>. That's up to 100 distinct keys that can hash to different partitions. This is <strong>salting</strong>, also called <strong>write sharding</strong>.</p>
+<p>The bill arrives on reads. To count post 42's likes, read all 100 sub-keys and add them up. That's 100 requests, a merge, and a wait for the slowest partition (tail latency amplification, Chapter 1).</p>
+<p>Salt only the few keys that are actually hot. Keep a registry of which keys are split and how many ways. Plan how to switch between a split and unsplit key without losing writes in flight.</p>
+<p>A <strong>random</strong> suffix spreads writes as widely as possible, but every read asks all k sub-keys. You can also use a <strong>calculated</strong> suffix. Append <code>hash(order_id) mod k</code> to a hot date key, for example. Writes still spread over k sub-keys, but a read for a specific order knows exactly which sub-key to ask for.</p>
+<p>The sandbox below has 8 partitions. Each can handle 1,000 writes per second, DynamoDB's documented write limit per partition. Ordinary traffic fills each to 50%. Then a viral post's like counter, <code>post:42</code>, starts taking 2,500 writes per second.</p>`,
         },
         {
           type: "viz",
           id: "ch6/hot-key-split",
-          title: "Splitting a celebrity key",
-          caption: `Try the opening scene: all 2,500 writes/s for post:42 carry one key, so P3 runs at 300% of its limit while the other seven idle at 50%. Raise <em>Split into k sub-keys</em> to 5, then 8, pressing <em>Read like count</em> each time, then try 9 and 16. Notice that 8 sub-keys already spread the writes as far as they can go: at 9, P3 holds two sub-keys and is over its limit again, and 16 looks just like 8, while every read keeps paying k requests. Then set k back to 1, push the hot key to 6,000/s and turn on <em>Combine writes in app</em>: the hot bar drops with no read fan-out, at the price of lag and possibly lost increments.`,
+          title: "Splitting a hot key",
+          caption: `Start with all 2,500 writes/s for post:42 using one key. P3 runs at 300% of its limit, while the other seven sit at 50%. Raise <em>Split into k sub-keys</em> to 5, then 8. Press <em>Read like count</em> each time, then try 9 and 16. At 8 sub-keys, writes already spread as far as they can. At 9, P3 holds two sub-keys and is over its limit again. At 16 the bars look like 8, but each read still pays k requests. Set k back to 1, raise the hot key to 6,000/s, and turn on <em>Combine writes in app</em>. The hot bar drops without more read requests, but the count lags and you can lose increments.`,
         },
         {
           type: "text",
-          html: `<p>At k = 1, all 2,500 writes/s share one key and one partition: P3 throttles 2,000 writes/s while seven partitions sit at half load, and more partitions would change nothing. Splitting five ways puts exactly 1,000/s on each of five partitions, right at the limit; eight ways brings everything comfortably under it. Beyond 8 the writes cannot spread any further, because there are only 8 partitions: 16 sub-keys give exactly the same bars as 8, and in between, partitions holding two sub-keys get twice the share (at k = 9, P3 is over its limit again). Meanwhile the number of requests per read keeps climbing. Turning on <em>Salt every key</em> shows why salting is a scalpel, not a policy: every ordinary read now pays k requests too.</p>
-<p>The other fix doesn't touch the key at all. <strong>Write combining</strong> buffers increments in each app server and flushes one "+n" write every 100 ms, so 20 servers send at most 200 writes/s for <code>post:42</code> however viral it gets, and reads stay single-request. The cost: the count lags by up to one flush interval, and increments buffered in a server that crashes are lost. That is fine for likes and unacceptable for payments.</p>
+          html: `<p>At k = 1, all 2,500 writes/s hit one key on P3. It throttles 2,000 writes/s while seven partitions sit at half load. More partitions wouldn't help. Split five ways and five partitions each take exactly 1,000/s, right at the limit. Split eight ways and they're all comfortably below it.</p>
+<p>There are only 8 partitions, so 16 sub-keys give the same bars as 8. In between, partitions with two sub-keys get twice the share. At k = 9, P3 goes over its limit again. Meanwhile, each read needs more requests as k grows. Turn on <em>Salt every key</em> and every ordinary read pays k requests too. That's why you salt only the keys that need it.</p>
+<p><strong>Write combining</strong> leaves the key alone. Each app server buffers increments and sends one "+n" write every 100 ms. No matter how viral <code>post:42</code> gets, 20 servers send at most 200 writes/s. Reads still take one request.</p>
+<p>The count can lag by up to one flush interval. If a server crashes, the increments it was holding are lost. That's fine for likes and unacceptable for payments.</p>
 <h3>Read-hot and write-hot keys need different tools</h3>
-<p>A <strong>read-hot</strong> key is the easier case: put a cache or CDN in front of it, or serve it from read replicas, since many copies can answer the same read. <strong>Request coalescing</strong> helps too: many identical concurrent reads become one database query. A <strong>write-hot</strong> key needs key splitting, write combining, or a data structure built for concurrent updates, such as sharded counters (or the CRDT counters of Chapter 5). Applications also special-case the extremes: Twitter's hybrid fan-out treats celebrity accounts differently from everyone else (Chapter 1).</p>
+<p>A <strong>read-hot</strong> key gets lots of reads. A cache, CDN or read replica can help because many copies can answer the same read. <strong>Request coalescing</strong> also helps: turn identical reads that arrive together into one database query.</p>
+<p>A <strong>write-hot</strong> key gets lots of writes. Split it, combine writes, or use a data structure built for concurrent updates. Examples include sharded counters and the CRDT counters in Chapter 5. Apps can also handle the extremes separately. Twitter's hybrid fan-out treats celebrity accounts differently from everyone else (Chapter 1).</p>
 <h3>Skew in size, not just in traffic</h3>
-<p>A key can be a problem because it is enormous rather than busy. A per-entity partition that grows forever, such as one chat channel's entire history, becomes a "wide" partition that is slow to read, compact and repair. The fix is the time bucket from the previous section: put a bounded time window into the partition key.</p>
-<h3>Finding hot keys before they melt a partition</h3>
-<p>Per-node CPU and throughput averages hide a single hot key; you need per-key sampling and top-N metrics. CloudWatch Contributor Insights reports DynamoDB's most-accessed and most-throttled keys. Key Visualizer draws heatmaps of reads and writes across Bigtable and Spanner key ranges over time, so hot rows and monotonically increasing keys stand out. <code>redis-cli --hotkeys</code> lists Redis's hottest keys, provided the server runs an LFU eviction policy.</p>`,
+<p>A key can be a problem because it's enormous rather than busy. One chat channel's entire history can create a "wide" partition that's slow to read, compact and repair. The fix is the time bucket from the previous section: put a fixed time window into the partition key.</p>
+<h3>How to find hot keys</h3>
+<p>Average CPU and throughput per node can hide one hot key. Sample by key and track the busiest ones with top-N metrics. CloudWatch Contributor Insights reports DynamoDB's most-accessed and most-throttled keys.</p>
+<p>Key Visualizer draws heatmaps of reads and writes across Bigtable and Spanner key ranges over time. Hot rows stand out, as do keys that keep increasing. <code>redis-cli --hotkeys</code> lists Redis's hottest keys if the server uses an LFU eviction policy.</p>`,
         },
         {
           type: "compare",
-          title: "Three families of fixes, three different bills",
+          title: "What each hot-key fix costs",
           items: [
             {
               title: "Split the key",
               tone: "warn",
-              html: `Salting or write sharding: k sub-keys spread one key's writes over up to k partitions.<br><strong>Bill:</strong> every read fans out k ways and waits for the slowest; the app must track which keys are split.`,
+              html: `With salting, or write sharding, k sub-keys spread writes over up to k partitions.<br><strong>Cost:</strong> each read asks k sub-keys and waits for the slowest. The app has to track which keys are split.`,
             },
             {
               title: "Combine writes",
               tone: "ok",
-              html: `Batch increments in app servers and flush "+n" periodically, so the database sees a bounded write rate.<br><strong>Bill:</strong> counts lag by a flush interval, and buffered increments die with their server.`,
+              html: `App servers batch increments and send "+n" at fixed intervals. That caps the rate of database writes.<br><strong>Cost:</strong> counts lag by a flush interval. A server crash loses the increments it was holding.`,
             },
             {
               title: "Absorb reads",
               tone: "info",
-              html: `Caches, CDNs, read replicas and request coalescing serve one hot value many times.<br><strong>Bill:</strong> staleness, and no help at all for a key that is hot because of writes.`,
+              html: `Caches, CDNs, read replicas and request coalescing serve the same hot value many times.<br><strong>Cost:</strong> reads can be stale. None of this helps if writes make the key hot.`,
             },
           ],
         },
@@ -919,19 +951,19 @@ def partition_for(key: str) -> int:
             {
               org: "Amazon DynamoDB",
               tag: "per-partition limits",
-              html: `Each partition serves at most <strong>3,000 read capacity units and 1,000 write capacity units</strong> per second, regardless of the table's total capacity. AWS documents write sharding (a random or calculated suffix on the partition key) for hot keys. Adaptive capacity and split-for-heat can isolate a busy item on its own partition, but they cannot lift a single key past the per-partition limits.`,
+              html: `Each partition serves at most <strong>3,000 read capacity units and 1,000 write capacity units</strong> per second, regardless of the table's total capacity. AWS documents write sharding for hot keys: add a random or calculated suffix to the partition key. Adaptive capacity and split-for-heat can give a busy item its own partition. One key still can't go past that partition's limits.`,
             },
             {
               org: "Discord",
               year: "2023",
               tag: "request coalescing",
-              html: `"How Discord Stores Trillions of Messages" describes hot partitions (busy channels) in Cassandra degrading latency across the cluster, not just for the busy channel. Discord added Rust data services, routed by channel ID, that coalesce concurrent requests for the same row into one database query, and in 2022 moved from 177 Cassandra nodes to 72 ScyllaDB nodes; p99 latency for historical messages fell from 40–125 ms to about 15 ms.`,
+              html: `Hot partitions for busy channels in Cassandra raised latency across the whole cluster, not just for those channels, as Discord describes in "How Discord Stores Trillions of Messages". Discord added Rust data services and routed requests by channel ID. The services turn simultaneous requests for the same row into one database query. In 2022 Discord moved from 177 Cassandra nodes to 72 ScyllaDB nodes. For historical messages, p99 latency fell from 40–125 ms to about 15 ms.`,
             },
             {
               org: "Facebook memcache",
               year: "2013",
               tag: "leases",
-              html: `"Scaling Memcache at Facebook" (NSDI 2013) introduced <strong>leases</strong>: when a popular key is missing from the cache, only one client is allowed to refill it from the database, while others wait briefly or accept slightly stale data. That stops a thundering herd of identical database reads for one hot key.`,
+              html: `"Scaling Memcache at Facebook" (NSDI 2013) introduced <strong>leases</strong>. When a popular key is missing from the cache, only one client can refill it from the database. Other clients wait briefly or accept slightly stale data. That stops a thundering herd of identical database reads for one hot key.`,
             },
           ],
         },
@@ -939,39 +971,42 @@ def partition_for(key: str) -> int:
           type: "callout",
           tone: "modern",
           title: "Databases that split hot ranges for you",
-          html: `<p>Since the book, several databases detect hot ranges and react on their own. DynamoDB's adaptive capacity and split-for-heat move or split busy partitions, so a hot item can end up on a partition of its own. CockroachDB splits ranges by load as well as by size (512 MiB by default in current versions), so the two halves of a busy range can live on different nodes. Bigtable and Spanner's Key Visualizer makes hot ranges visible at a glance. None of them can push one key's write rate beyond what a single partition can serve: isolating a hot key is the best they can do, so a truly hot single key still needs splitting or combining in the application.</p>`,
+          html: `<p>Since the book came out, several databases have learned to detect and respond to hot ranges. DynamoDB's adaptive capacity and split-for-heat move or split busy partitions. A hot item can end up on a partition of its own. CockroachDB splits ranges by load as well as by size (512 MiB by default in current versions). The two halves of a busy range can then live on different nodes. In Bigtable and Spanner, Key Visualizer shows hot ranges at a glance.</p>
+<p>At best, these tools can isolate a hot key. None can make one key take more writes than one partition can serve. Beyond that limit, the app still has to split the key or combine writes.</p>`,
         },
         {
           type: "tradeoffs",
           title: "Salting a hot key",
           pros: [
-            "Spreads one key's writes over up to k partitions, so its write rate is no longer capped by one partition.",
+            "Up to k partitions share the writes. One partition no longer caps the write rate.",
             "Works on any partitioned store, with no special database support.",
-            "A calculated suffix keeps lookups of one specific item to a single request.",
+            "A calculated suffix lets you look up one item with one request.",
           ],
           cons: [
-            "Every read of the whole key fans out k ways and waits for the slowest sub-key.",
-            "Reads must merge partial results (sum, union, latest-wins).",
-            "Needs a registry of split keys and a safe way to split and unsplit them.",
-            "Gains nothing beyond the number of partitions, and is the wrong tool for read-hot keys, where a cache is simpler.",
+            "To read the whole key, ask all k sub-keys and wait for the slowest.",
+            "Reads must merge partial results: add them, take their union, or keep the latest.",
+            "You need a registry of split keys and a safe way to split and unsplit them.",
+            "More sub-keys than partitions don't help. For a read-hot key, a cache is simpler.",
           ],
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>The celebrity problem appears in nearly every social-feed, counter or ticketing design. Interviewers probe whether you know that consistent hashing, more nodes or a different partitioner do nothing for one hot key. A strong answer separates read-hot from write-hot. Reads: cache, replicate, coalesce. Writes: split the key into k sub-keys (and state the read fan-out and bookkeeping), combine writes in memory (and state the lag and crash loss), or move work off the hot path the way hybrid fan-out does. Extra credit for saying how you would detect the hot key in the first place (per-key top-N metrics), and that managed split-for-heat still cannot exceed one partition's limit for one key.</p>`,
+          html: `<p>The celebrity problem comes up in nearly every social-feed, counter or ticketing design. Interviewers want you to know that consistent hashing, more nodes or a different partitioner do nothing for one hot key.</p>
+<p>A good answer goes like this: ask whether reads or writes are the problem. For reads, use a cache, read replicas or request coalescing. For writes, split the key into k sub-keys, but explain the extra read requests and bookkeeping. Or combine writes in memory and explain the lag and what a crash can lose. You can also move work off the hot path, as hybrid fan-out does.</p>
+<p>For extra credit, say how you'd find the hot key in the first place: per-key top-N metrics. Even managed split-for-heat can't take one key past one partition's limit.</p>`,
         },
         {
           type: "quiz",
-          q: "A viral post's like counter receives 50,000 writes/s in a table hash-partitioned across 200 nodes. Which statement is true?",
+          q: "A viral post's like counter gets 50,000 writes/s in a table split by hash across 200 nodes. Which statement is true?",
           options: [
             "Hash partitioning already spreads those writes across the 200 nodes",
             "Adding another 200 nodes would halve the load on the hot partition",
             "Switching to key-range partitioning would spread the writes",
-            "All writes to that key land on one partition; you must change the key (e.g., sub-keys) or combine writes before they reach it",
+            "All writes hit one partition. Split the key into sub-keys or combine writes before they get there",
           ],
           answer: 3,
-          explain: `The partitioner only spreads distinct keys, and one key maps to one partition under any scheme. Option B is the tempting one: more nodes do lower the average load per node, but the hot key still maps to exactly one partition, so its load doesn't move. Key ranges don't help either, since one key is one point in the range. Splitting the key into sub-keys (paying on reads) or batching increments in memory are the real fixes.`,
+          explain: `One key maps to one partition, whether you use a hash or a key range. More nodes lower the average load per node, but one partition still gets all the writes for the hot key. Split the key and pay for extra reads, or batch increments in memory before writing.`,
         },
       ],
     },
@@ -982,57 +1017,64 @@ def partition_for(key: str) -> int:
       kicker: "Indexes",
       concepts: ["partitioning-secondary-indexes-local-by-document", "partitioning-secondary-indexes-global-by-term", "scatter-gather"],
       blocks: [
+        { type: "callout", tone: "insight", title: "In plain words", html: `<p>If you split car listings by ID, red cars could be on any machine. Keep a color list on each machine and check them all, or group the lists by color and do more work when a listing changes.</p>` },
         {
           type: "problem",
           title: "Red cars live on every partition",
-          html: `<p>Partitioning by primary key makes "get car #893" a single hop. But applications also ask "all red cars", "every order by customer 17" and "documents containing <em>kafka</em>", and the value <em>red</em> appears in records on every partition. A secondary index doesn't identify one record; it finds all records with a given value, and partitioning scattered those records on purpose.</p>
-<p>Both naive options fail. Scanning every record on every partition for each query is hopeless at scale. Keeping one unpartitioned index on a single machine sends the whole index's read and write traffic to that one box, recreating exactly the bottleneck partitioning was supposed to remove.</p>`,
+          html: `<p>Partition by primary key and "get car #893" takes one hop. But apps also ask for "all red cars", "every order by customer 17" and "documents containing <em>kafka</em>". The value <em>red</em> appears on every partition. A secondary index finds all records with a given value, rather than one record by key. Partitioning scattered those records on purpose.</p>
+<p>Scanning every record on every partition for each query won't work at scale. But keeping one big index on one machine sends all index reads and writes there. That brings back the very bottleneck you split the data to avoid.</p>`,
         },
         {
           type: "idea",
-          html: `<p>Either partition the index <strong>with the documents</strong> (local: each write stays on one partition, but a query must ask all of them), or partition it <strong>by the indexed value</strong> (global: a query asks one place, but a write may touch several index partitions and is usually applied asynchronously). You choose which side pays.</p>`,
+          html: `<p>Partition the index <strong>with the documents</strong> and you get a local index. Each write stays on one partition, but a query must ask all of them. Partition it <strong>by the indexed value</strong> and you get a global index. A query asks one place, but a write may update several index partitions, and the index usually catches up asynchronously, after the data write. You choose which side pays.</p>`,
         },
         {
           type: "text",
-          html: `<p>Secondary indexes are the bread and butter of relational and document databases, and the reason search servers such as Solr and Elasticsearch exist. Yet many key-value stores, HBase and Voldemort among them, have avoided them, precisely because they don't map neatly onto partitions.</p>
+          html: `<p>Relational and document databases rely on secondary indexes. They're also why search servers such as Solr and Elasticsearch exist. Many key-value stores, including HBase and Voldemort, have avoided them because they don't fit neatly into partitions.</p>
 <h3>Local indexes: partition the index with the documents</h3>
-<p>In a <strong>document-partitioned</strong> or <strong>local index</strong>, each partition maintains a secondary index over only its own documents. Picture a used-car site partitioned by listing ID: partition 0 holds cars #0–499 and knows that, among <em>its</em> cars, #112 and #388 are red. Adding, updating or removing a car touches exactly one partition, the one that holds it, and the car and its index entries change together.</p>
-<p>Reading is the problem. Red cars could be on any partition, so "find red cars" must go to every partition and the partial answers must be merged: a <strong>scatter-gather</strong> read. Its cost grows with the number of partitions, and its latency is set by the slowest one, so tail latency amplification (Chapter 1) applies in full. Sending the requests in parallel doesn't fix that; with 100 partitions, every query waits for the worst of 100.</p>
-<p>Local indexes are nonetheless everywhere: MongoDB, Riak, Cassandra, Elasticsearch, SolrCloud and VoltDB all keep secondary indexes per partition. Vendors advise structuring data so that common index queries can be served by one partition, and scatter-gather is avoidable whenever the query also names the partition key. If listings were partitioned by <code>dealer_id</code>, "red cars at dealer 17" would go to one partition and use its local index. That isn't always possible, especially when one query filters on several indexed fields at once.</p>`,
+<p>In a <strong>document-partitioned</strong> or <strong>local index</strong>, each partition indexes only its own documents. Take a used-car site split by listing ID. Partition 0 holds cars #0–499 and knows that, among <em>its</em> cars, #112 and #388 are red. To add, update or remove a car, go to the one partition that holds it. The car and its index entries change together.</p>
+<p>Reading is the problem. "Find red cars" asks every partition and merges the results because red cars could be anywhere. That's a <strong>scatter-gather</strong> read. More partitions mean more work, and the query is only as fast as the slowest partition. That's tail latency amplification (Chapter 1). Even in parallel, a query across 100 partitions waits for the slowest of 100.</p>
+<p>MongoDB, Riak, Cassandra, Elasticsearch, SolrCloud and VoltDB all keep their secondary indexes per partition. Vendors recommend laying out data so common index queries can stay on one partition. When a query includes the partition key, you don't have to ask around. If listings were split by <code>dealer_id</code>, "red cars at dealer 17" would use one partition's local index. That's not always possible, especially if one query filters on several indexed fields.</p>`,
         },
         {
           type: "text",
           html: `<h3>Global indexes: partition the index by the term</h3>
-<p>A <strong>global index</strong> covers all the data and is itself partitioned, by the indexed value rather than by document. Every entry for <em>red</em>, wherever those cars live, sits in one index partition. The index can be split by the term itself (colors a–r in one index partition, s–z in another), which keeps range queries over the indexed value possible, such as "price between 1,000 and 2,000", or by a hash of the term, which spreads load more evenly. Hence the other name, <strong>term-partitioned</strong> index. "Term" comes from full-text search, where the terms are the words in an inverted index; here it simply means a field value.</p>
-<p>Reads become cheap: "find red cars" asks one index partition. Fetching the cars themselves may still touch several data partitions, unless the index stores the attributes the query needs, as DynamoDB's index projections can.</p>
-<p>Writes become the problem. One document write may update several index partitions, because each indexed value can live on a different one. Repainting car #388 from red to silver touches the car's own partition plus two index partitions: remove 388 from <em>red</em>, add it to <em>silver</em>. Making all of that atomic needs a cross-partition (distributed) transaction, so many systems update global indexes <strong>asynchronously</strong> instead: the write is acknowledged once the record is stored, and the index catches up a little later. A read right after a write may not see it. DynamoDB's global secondary indexes work this way, and Oracle lets you choose local or global partitioned indexes per index.</p>
+<p>A <strong>global index</strong> covers all the data, but it has partitions of its own. Those partitions are based on the indexed value, so every entry for <em>red</em> goes in one index partition. This is also called a <strong>term-partitioned</strong> index. In full-text search, terms are the words in an inverted index. Here, a term is just a field value.</p>
+<p>You can split by the values themselves: colors a–r in one index partition, s–z in another. That keeps range queries like "price between 1,000 and 2,000" possible. Or you can hash the values to spread the load more evenly.</p>
+<p>"Find red cars" now asks just one index partition. Fetching the cars may still touch several data partitions. But the index can store the fields the query needs, as DynamoDB's index projections can.</p>
+<p>Writes become the problem. One write may update several index partitions because each value can live on a different one. Repaint car #388 from red to silver and you touch the car's partition plus two index partitions. Remove 388 from <em>red</em> and add it to <em>silver</em>.</p>
+<p>Making those changes commit as one takes a cross-partition (distributed) transaction. Many systems update the index <strong>asynchronously</strong> instead: they acknowledge the write when the record is stored. The index catches up later. A read right after a write may miss it. DynamoDB's global secondary indexes work this way. Oracle lets you choose local or global partitioning for each index.</p>
 <h3>Uniqueness needs a global view</h3>
-<p>Local indexes cannot enforce uniqueness on a column that isn't part of the partition key. If users are partitioned by user ID and two sign-ups with the same email land on different partitions, each partition checks its own index, finds no conflict, and accepts. Enforcing it takes a global index updated transactionally, or a separate record keyed by the email itself, written with a conditional "insert if absent" in the same transaction as the user record. The exception is a unique key that includes the partition key, which each partition can check alone. MongoDB, for instance, enforces a unique index across a sharded collection only when the index is prefixed by the shard key.</p>
-<p>The visualization below has nine cars on three data partitions. You can switch between a local and a global index, slow one partition down, add and repaint cars, and race a query against an asynchronous index update.</p>`,
+<p>Suppose you split users by user ID. Two sign-ups with the same email land on different partitions. Each checks its own index, finds no conflict, and accepts. A local index can't enforce uniqueness on a column outside the partition key.</p>
+<p>To enforce it, use a global index that updates in the same transaction, or keep a separate record keyed by the email itself. Write that record with a conditional "insert if absent" in the same transaction as the user record.</p>
+<p>If the unique key includes the partition key, each partition can check it alone. MongoDB, for instance, enforces a unique index across a sharded collection only when the index starts with the shard key.</p>
+<p>The visualization below has nine cars on three data partitions. Switch between a local and a global index, slow a partition down, or add and repaint cars. You can also race a query against an asynchronous index update.</p>`,
         },
         {
           type: "viz",
           id: "ch6/secondary-index",
-          title: "Local vs global secondary indexes",
-          caption: `Try <em>Find red cars</em> in Local mode, then turn on <em>P2 is slow</em> and repeat: the whole query waits for P2. Switch to Global and the same query asks one index partition. With Async updates, press <em>Add, then find at once</em>: the new car is missing. Drag <em>Index lag</em> to 0.9 s or less and press it again to see the race go the other way. Then press <em>Repaint a car</em>: the first repaint, #388 from red to silver, touches three partitions. The lag slider is slowed-down animation time; the latency stats are simulated milliseconds.`,
+          title: "Local versus global secondary indexes",
+          caption: `Try <em>Find red cars</em> in Local mode. Turn on <em>P2 is slow</em> and try again. The whole query waits for P2. Switch to Global and the same query asks one index partition. With Async updates, press <em>Add, then find at once</em>. The new car is missing. Drag <em>Index lag</em> to 0.9 s or less and press the same button again. Now the race goes the other way. Press <em>Repaint a car</em>. The first repaint, #388 from red to silver, touches three partitions. The lag slider uses slowed-down animation time. The latency stats are simulated milliseconds.`,
         },
         {
           type: "text",
-          html: `<p>In Local mode the query always asks all three partitions, and with P2 slowed down the answer takes 110 ms instead of 20: a scatter-gather is only as fast as its slowest member. In Global mode one request to Index A answers it, and P2's slowness stops mattering for this query. The bill moves to writes. A synchronous global index commits the car and its index entries in one distributed transaction, so reads are never stale, but every indexed write pays extra round trips and holds locks on every participant until it commits. An asynchronous index acknowledges after the data write, so whether "add, then find" sees the new car depends on which arrives first, the index update or the query. That race is not something your code controls, and in production the lag tends to grow exactly when the system is busiest.</p>
-<p>A third option takes index maintenance off the write path entirely: maintain the global index as <strong>derived data</strong>, built by a separate process from a change stream of the base table (Chapters 11 and 12). Writes stay single-partition and fast; the index lags, but the lag is explicit and measurable instead of hidden inside the database.</p>`,
+          html: `<p>In Local mode, the query always asks all three partitions. With P2 slowed down, it takes 110 ms instead of 20. A scatter-gather is only as fast as its slowest member. In Global mode, one request to Index A answers it. P2 no longer slows this query down.</p>
+<p>The bill moves to writes. A synchronous global index commits the car and its index entries in one distributed transaction, so index reads are never stale. In exchange, every indexed write takes extra round trips and holds locks on every participant until it commits.</p>
+<p>An asynchronous index acknowledges the write once the data is stored. Whether "add, then find" sees the new car depends on whether the index update beats the query. Your code can't control that race. In production the lag tends to grow just when the system is busiest.</p>
+<p>A third option takes index maintenance off the write path entirely. Have a separate process build the global index as <strong>derived data</strong> from the base table's change stream (Chapters 11 and 12). Writes stay fast and touch one partition. The index still lags, but you can measure that lag directly instead of having it hidden inside the database.</p>`,
         },
         {
           type: "table",
           title: "Local versus global secondary indexes",
           headers: ["", "Local index (by document)", "Global index (by term)"],
           rows: [
-            ["Adding or updating a document", "One partition: the document and its index entries change together", "The data partition plus each index partition holding one of its values"],
-            ["Repainting car #388 red → silver", "1 partition", "3 partitions: the car's own, \"red\" (remove) and \"silver\" (add)"],
-            ["Query by indexed value", "Every partition (scatter-gather), unless the query also names the partition key", "One index partition, plus fetching documents unless the index stores the needed fields"],
-            ["Latency is set by", "The slowest partition of all", "The index partition for reads; the slowest participant for synchronous writes"],
-            ["Freshness of index reads", "Same as the data, since both change together", "Often asynchronous, so a read just after a write can miss it; fresh only with a distributed transaction"],
-            ["Unique constraint on a non-partition-key column", "Not enforceable by the index alone", "Possible if the index is updated transactionally"],
-            ["Examples", "MongoDB, Cassandra, Elasticsearch, SolrCloud, Riak, VoltDB, DynamoDB LSIs", "DynamoDB GSIs, Riak's search feature, Spanner, CockroachDB, TiDB, YugabyteDB"],
+            ["Adding or updating a document", "One partition updates the document and its index entries together", "Update the data partition and each index partition that holds one of the values"],
+            ["Repainting car #388 from red to silver", "1 partition", "3 partitions: update the car, remove it from red, add it to silver"],
+            ["Query by indexed value", "Ask every partition (scatter-gather) unless the query gives the partition key", "Ask one index partition. Fetch documents too unless the index has the fields you need"],
+            ["Latency is set by", "The slowest partition", "For reads, the index partition. For synchronous writes, the slowest participant"],
+            ["Freshness of index reads", "The index and data change together", "Often asynchronous, so a read just after a write can miss it. Fresh only with a distributed transaction"],
+            ["Unique constraint on a non-partition-key column", "The index can't enforce it alone", "Possible if the index and data update in the same transaction"],
+            ["Examples", "MongoDB, Cassandra, Elasticsearch, SolrCloud, Riak, VoltDB, DynamoDB local secondary indexes (LSIs)", "DynamoDB global secondary indexes (GSIs), Riak's search feature, Spanner, CockroachDB, TiDB, YugabyteDB"],
           ],
         },
         {
@@ -1041,22 +1083,22 @@ def partition_for(key: str) -> int:
             {
               org: "Elasticsearch",
               tag: "document-partitioned",
-              html: `Each shard is a self-contained Lucene index with its own inverted index over its own documents. A search goes to one copy of every shard, and a coordinating node merges the top hits (query-then-fetch), so every search is a scatter-gather and more shards mean more work per query.`,
+              html: `Each shard is a self-contained Lucene index with an inverted index over its own documents. A search asks one copy of every shard. A coordinating node merges the top hits (query-then-fetch). Every search is a scatter-gather, so more shards mean more work per query.`,
             },
             {
               org: "MongoDB",
               tag: "broadcast queries",
-              html: `Secondary indexes are maintained per shard. A query that doesn't include the shard key is broadcast by the <code>mongos</code> router to all shards and the results merged; one that includes it is targeted at the shard that owns that key.`,
+              html: `Each shard keeps its own secondary indexes. Without the shard key, the <code>mongos</code> router asks all shards and merges the results. With the shard key, it asks the shard that owns that key.`,
             },
             {
               org: "Amazon DynamoDB",
               tag: "GSI vs LSI",
-              html: `<strong>Global secondary indexes</strong> are updated asynchronously and support only eventually consistent reads; AWS says propagation normally takes a fraction of a second but can take longer, so there is no bound to rely on. An under-provisioned GSI applies back-pressure that throttles writes to the base table. <strong>Local secondary indexes</strong> share the table's partition key, allow strongly consistent reads, must be created with the table, and cap each partition-key value's item collection at 10 GB.`,
+              html: `<p><strong>Global secondary indexes</strong> (GSIs) update asynchronously and support only eventually consistent reads. AWS says changes usually arrive in a fraction of a second, but there's no upper bound to rely on. A GSI with too little capacity throttles writes to the base table.</p><p><strong>Local secondary indexes</strong> (LSIs) share the table's partition key and support strongly consistent reads. You have to create them with the table. They limit the items for each partition-key value to 10 GB.</p>`,
             },
             {
               org: "Google Spanner / CockroachDB",
               tag: "transactional index",
-              html: `Secondary indexes are stored as separate key ranges and maintained inside the same transaction as the base-table write, so index reads are consistent with the data. The cost is a cross-range, and often cross-node, commit on every indexed write.`,
+              html: `These databases store secondary indexes in separate key ranges. They update the index in the same transaction as the base table, so index reads agree with the data. Every indexed write has to commit across ranges, often across nodes too.`,
             },
           ],
         },
@@ -1064,24 +1106,27 @@ def partition_for(key: str) -> int:
           type: "callout",
           tone: "modern",
           title: "Distributed SQL chose the transactional global index",
-          html: `<p>Spanner, CockroachDB, YugabyteDB and TiDB all store each secondary index as just another table: a separate key range, partitioned by the indexed columns, updated in the same distributed transaction as the row. Index reads are as fresh as anything else, and every indexed write pays a cross-partition commit. Cassandra went the other way and kept indexes local: its native secondary indexes and the Storage-Attached Indexing (SAI) added in Cassandra 5.0 are both per node, and its server-maintained global alternative, materialized views, was later marked experimental.</p>`,
+          html: `<p>Spanner, CockroachDB, YugabyteDB and TiDB store each secondary index as another table. It has its own key range, split by the indexed columns. The database updates the index and the row in the same distributed transaction. Index reads stay as fresh as the data, but each indexed write needs a cross-partition commit.</p>
+<p>Cassandra went the other way and kept indexes local. Its native secondary indexes and Storage-Attached Indexing (SAI), added in Cassandra 5.0, are both per node. Its server-maintained global alternative, materialized views, was later marked experimental.</p>`,
         },
         {
           type: "callout",
           tone: "interview",
-          html: `<p>"Orders are sharded by order ID; how do you list a customer's orders?" is a standard follow-up. A strong answer lays out both designs with their bills. A local index gives cheap writes and a scatter-gather on every query, as slow as the slowest shard. A global index partitioned by customer gives one-hop reads, but every order write also updates another partition, either transactionally (two-phase commit, slower writes) or asynchronously (stale reads). Then choose from the workload: read-heavy and tolerant of a little staleness suggests an async global index or a view derived from change data capture; strict freshness suggests a transactional index; often the best move is re-keying so the hot query includes the partition key. Bringing up uniqueness (a unique email needs a global view) is a strong signal.</p>`,
+          html: `<p>Interviewers ask how you'd list a customer's orders if the table is sharded by order ID. They want you to explain what each index costs.</p>
+<p>A good answer goes like this: a local index keeps writes cheap, but every query asks every shard and waits for the slowest. A global index split by customer gives one-hop reads, but every order write also updates another partition. You can use two-phase commit for slower writes, or update asynchronously and allow stale reads.</p>
+<p>If reads dominate and a little staleness is fine, use an async global index or build a view from change data capture. If reads must be fresh, use a transactional index. Often the best move is to change the key so the busiest query includes the partition key. For bonus points, explain why a unique email needs a global view.</p>`,
         },
         {
           type: "quiz",
-          q: "A product catalog is split into 64 partitions by product ID. \"Find products by color\" is the busiest query and writes are rare. Which index fits, and what do you pay?",
+          q: "A product catalog has 64 partitions split by product ID. Color searches are the busiest query and writes are rare. Which index fits, and what does it cost?",
           options: [
             "A local index, because each color query then hits a single partition",
-            "A global index partitioned by color: a query hits one index partition, but each product write may also update a remote index partition, often asynchronously",
+            "A global index split by color. A query asks one index partition, but product writes may update a remote index partition, often asynchronously",
             "A local index, because each product write must update all 64 partitions",
             "A global index, even though color queries still have to ask all 64 partitions",
           ],
           answer: 1,
-          explain: `With a read-heavy, rarely written workload, paying extra on writes to make reads single-partition is a good trade. Option A is the tempting one, but it has the costs backwards: with a local index, every partition might hold products of any color, so each color query is a 64-way scatter-gather. Option C is backwards too: it is the global index whose writes reach other partitions, while a local index write touches only one. And option D describes a local index, not a global one.`,
+          explain: `Writes are rare, so it's worth doing extra work on them to make reads ask just one index partition. With a local index, any partition might hold products of a given color, so each color query is a 64-way scatter-gather. A local index write touches only one partition. It's the global index whose writes reach other partitions. And asking all 64 partitions describes a local index, not a global one.`,
         },
       ],
     },
